@@ -1,0 +1,12 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+node_modules/
+cloudflare/node_modules/
+dist/
+.env
+.DS_Store

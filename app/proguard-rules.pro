@@ -1,0 +1,2 @@
+-keep class com.ultravision.aitrader.models.** { *; }
+-keepclassmembers class com.ultravision.aitrader.models.** { *; }

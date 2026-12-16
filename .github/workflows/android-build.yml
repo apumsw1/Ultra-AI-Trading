@@ -1,0 +1,87 @@
+name: Android CI Build & Test
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  cloudflare-typecheck:
+    name: Typecheck Cloudflare Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Cloudflare Worker dependencies
+        working-directory: cloudflare
+        run: npm install --no-audit --no-fund
+
+      - name: Run TypeScript typecheck
+        working-directory: cloudflare
+        run: npm run typecheck
+
+  android-build:
+    name: Build & Test ULTRA AI TRADER (Android)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Build-Tools & Platform 35
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Validate Gradle configuration
+        run: gradle :app:tasks --all --no-daemon
+
+      - name: Run JVM unit tests
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build Debug APK (assembleDebug)
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK output
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Expected APK not found at $APK_PATH"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+
+      - name: Upload Debug APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ultra-ai-trader-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+      - name: Report failure logs on build error
+        if: failure()
+        run: |
+          echo "::error::Android CI build or unit test failed. Review Gradle output and test reports."
+          find app/build/reports -maxdepth 4 -type f 2>/dev/null || true

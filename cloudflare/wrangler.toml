@@ -1,0 +1,11 @@
+name = "ultra-ai-trader-worker"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+[vars]
+# Configure your vision provider endpoint and model ID before deploying.
+# Do NOT hardcode secrets here — store AI_API_KEY and APP_AUTH_TOKEN via `wrangler secret put`.
+AI_PROVIDER_URL = ""
+AI_MODEL_ID = ""
+RATE_LIMIT_MAX_PER_MINUTE = "20"
+MAX_IMAGE_BYTES = "600000"

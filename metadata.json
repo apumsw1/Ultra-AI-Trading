@@ -1,0 +1,5 @@
+{
+  "name": "UltraVision AI Trader",
+  "description": "Algorithmic trading terminal, strategy signal analyzer, paper portfolio manager, and backtest lab.",
+  "requestFramePermissions": []
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ULTRA AI TRADER</string>
+    <string name="notification_channel_analysis">Live Screen Analysis</string>
+    <string name="notification_channel_overlay">Floating AI Bubble</string>
+</resources>

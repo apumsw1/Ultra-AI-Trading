@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.UltraAITrader" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/ultra_black</item>
+        <item name="android:statusBarColor">@color/ultra_black</item>
+        <item name="android:navigationBarColor">@color/ultra_black</item>
+        <item name="colorPrimary">@color/ultra_crimson</item>
+        <item name="colorSecondary">@color/ultra_ruby</item>
+    </style>
+
+    <style name="Theme.UltraAITrader.Transparent" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+</resources>
