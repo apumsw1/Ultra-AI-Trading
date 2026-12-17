@@ -1,4 +1,5 @@
 import { handleAnalyzeRoute, jsonResponse, AnalyzeEnv } from "./routes/analyze";
+import { getDailyUsageSnapshot } from "./services/ai-provider";
 
 export interface Env extends AnalyzeEnv {
   APP_AUTH_TOKEN?: string;
@@ -11,6 +12,9 @@ function checkRateLimit(clientKey: string, maxPerMinute: number): boolean {
   const now = Date.now();
   const entry = rateWindowMap.get(clientKey);
   if (!entry || now - entry.windowStartMs >= 60_000) {
+    if (rateWindowMap.size > 1000) {
+      rateWindowMap.clear();
+    }
     rateWindowMap.set(clientKey, { count: 1, windowStartMs: now });
     return true;
   }
@@ -33,7 +37,6 @@ function constantTimeEquals(a: string, b: string): boolean {
 function isAuthorized(request: Request, env: Env): boolean {
   const expectedToken = env.APP_AUTH_TOKEN?.trim();
   if (!expectedToken) {
-    // Reject unconfigured auth tokens in production until APP_AUTH_TOKEN secret is set
     return false;
   }
   const authHeader = request.headers.get("authorization") ?? "";
@@ -53,15 +56,19 @@ export default {
     }
 
     if (url.pathname === "/api/health" && request.method === "GET") {
-      const configured = Boolean(
-        env.AI_PROVIDER_URL?.trim() && env.AI_MODEL_ID?.trim() && env.AI_API_KEY?.trim()
-      );
+      const modelId = env.AI_MODEL_ID?.trim() || "@cf/meta/llama-3.2-11b-vision-instruct";
+      const usage = getDailyUsageSnapshot(env.DAILY_FREE_REQUEST_CAP);
+
       return jsonResponse(
         {
           ok: true,
           service: "ultra-ai-trader-worker",
-          providerConfigured: configured,
+          plan: "cloudflare-free",
+          provider: "cloudflare-workers-ai",
+          model: modelId,
+          providerConfigured: Boolean(env.AI),
           authConfigured: Boolean(env.APP_AUTH_TOKEN?.trim()),
+          dailyUsage: usage,
           timestamp: new Date().toISOString(),
         },
         200
@@ -74,9 +81,16 @@ export default {
       }
 
       const clientIp = request.headers.get("cf-connecting-ip") ?? "unknown";
-      const limit = Number(env.RATE_LIMIT_MAX_PER_MINUTE ?? 20) || 20;
+      const limit = Number(env.RATE_LIMIT_MAX_PER_MINUTE ?? 12) || 12;
       if (!checkRateLimit(clientIp, limit)) {
-        return jsonResponse({ success: false, error: "Rate limit exceeded." }, 429);
+        return jsonResponse(
+          {
+            success: false,
+            quotaExhausted: false,
+            error: "Per-minute request throttle reached. Waiting for next interval.",
+          },
+          429
+        );
       }
 
       return handleAnalyzeRoute(request, env);

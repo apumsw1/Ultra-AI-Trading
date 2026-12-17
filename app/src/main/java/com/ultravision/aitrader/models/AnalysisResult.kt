@@ -87,6 +87,7 @@ data class AnalysisRequestPayload(
     val imageBase64: String,
     val mimeType: String = "image/jpeg",
     val capturedAt: String,
+    val frameHash: String? = null,
     val frameWidth: Int,
     val frameHeight: Int,
     val clientVersion: String

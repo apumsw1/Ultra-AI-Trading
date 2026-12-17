@@ -135,7 +135,7 @@ fun SettingsScreen(
         }
 
         RedGlowCard {
-            SectionTitle("CLOUDFLARE AI BACKEND (HTTPS)")
+            SectionTitle("CLOUDFLARE WORKERS AI BACKEND (FREE TIER)")
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = urlInput,
@@ -154,7 +154,7 @@ fun SettingsScreen(
                         if (hasAuthTokenSaved) {
                             "App Auth Token (Stored securely — enter to replace)"
                         } else {
-                            "App Auth Token (Optional Bearer token)"
+                            "App Auth Token (Bearer secret)"
                         }
                     )
                 },
@@ -213,7 +213,7 @@ fun SettingsScreen(
             SectionTitle("PRIVACY, HISTORY & BUILD INFO")
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Screenshots are processed in memory and transmitted over HTTPS only while an authorized MediaProjection session is active. No provider API keys are bundled in this app, and screenshots are not persisted by default.",
+                text = "Screenshots are compressed in memory and sent over HTTPS to your free-tier Cloudflare Workers AI proxy only while capture is active. No external paid AI keys are used, and screenshots are never stored.",
                 color = UltraColors.TextSecondary,
                 fontSize = 12.sp
             )

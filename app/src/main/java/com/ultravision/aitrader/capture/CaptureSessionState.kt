@@ -177,6 +177,18 @@ object CaptureSessionState {
         }
     }
 
+    fun onQuotaExhausted(message: String) {
+        _uiState.update {
+            it.copy(
+                projectionState = ProjectionLifecycle.PAUSED,
+                isAnalyzingNow = false,
+                connectionState = ConnectionState.ERROR,
+                lastError = message,
+                statusBanner = "Free quota exhausted — analysis paused until 00:00 UTC reset"
+            )
+        }
+    }
+
     fun setOverlayActive(active: Boolean) {
         _uiState.update {
             it.copy(

@@ -1,5 +1,9 @@
 import { validateAnalyzeRequest } from "../schemas/analysis-schema";
-import { analyzeChartWithProvider, ProviderEnv } from "../services/ai-provider";
+import {
+  analyzeChartWithWorkersAi,
+  ProviderEnv,
+  ProviderError,
+} from "../services/ai-provider";
 
 export interface AnalyzeEnv extends ProviderEnv {
   MAX_IMAGE_BYTES?: string;
@@ -11,9 +15,9 @@ export async function handleAnalyzeRoute(request: Request, env: AnalyzeEnv): Pro
     return jsonResponse({ success: false, error: "Content-Type must be application/json." }, 415);
   }
 
-  const maxBytes = Number(env.MAX_IMAGE_BYTES ?? 600_000) || 600_000;
+  const maxBytes = Number(env.MAX_IMAGE_BYTES ?? 480_000) || 480_000;
   const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader && Number(contentLengthHeader) > maxBytes * 1.5) {
+  if (contentLengthHeader && Number(contentLengthHeader) > maxBytes * 1.6) {
     return jsonResponse({ success: false, error: "Request payload too large." }, 413);
   }
 
@@ -29,28 +33,32 @@ export async function handleAnalyzeRoute(request: Request, env: AnalyzeEnv): Pro
     return jsonResponse({ success: false, error: validation.error }, validation.status);
   }
 
-  const { imageBase64, mimeType, capturedAt } = validation.data;
+  const { imageBase64, mimeType, capturedAt, frameHash } = validation.data;
   const timestamp = capturedAt ?? new Date().toISOString();
 
   try {
-    // Screenshots are processed ephemerally in memory and never persisted.
-    const analysis = await analyzeChartWithProvider(
+    // Ephemeral in-memory inference; screenshots are never stored.
+    const analysis = await analyzeChartWithWorkersAi(
       env,
       imageBase64,
       mimeType ?? "image/jpeg",
-      timestamp
+      timestamp,
+      frameHash
     );
     return jsonResponse(analysis, 200);
   } catch (err) {
-    const message = err instanceof Error ? err.message : "AI analysis failed.";
-    const isTimeout = err instanceof Error && err.name === "AbortError";
-    return jsonResponse(
-      {
-        success: false,
-        error: isTimeout ? "AI provider request timed out." : message,
-      },
-      isTimeout ? 504 : 502
-    );
+    if (err instanceof ProviderError) {
+      return jsonResponse(
+        {
+          success: false,
+          quotaExhausted: err.quotaExhausted,
+          error: err.message,
+        },
+        err.httpStatus
+      );
+    }
+    const message = err instanceof Error ? err.message : "Workers AI analysis failed.";
+    return jsonResponse({ success: false, quotaExhausted: false, error: message }, 502);
   }
 }
 

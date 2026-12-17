@@ -3,6 +3,7 @@ package com.ultravision.aitrader.analysis
 import com.ultravision.aitrader.models.AnalysisRequestPayload
 import com.ultravision.aitrader.models.AnalysisResult
 import com.ultravision.aitrader.models.ChartDetectionResult
+import com.ultravision.aitrader.network.QuotaExhaustedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -21,6 +22,7 @@ data class PreparedScreenFrame(
 sealed interface AnalysisCycleOutcome {
     data class Completed(val result: AnalysisResult) : AnalysisCycleOutcome
     data class Skipped(val reason: String) : AnalysisCycleOutcome
+    data class QuotaExhausted(val message: String) : AnalysisCycleOutcome
     data class Failed(val errorMessage: String) : AnalysisCycleOutcome
 }
 
@@ -96,6 +98,7 @@ class ScreenAnalysisEngine(
                     imageBase64 = encoded,
                     mimeType = "image/jpeg",
                     capturedAt = nowIso,
+                    frameHash = frame.detection.frameHash,
                     frameWidth = frame.width,
                     frameHeight = frame.height,
                     clientVersion = clientVersion
@@ -108,7 +111,13 @@ class ScreenAnalysisEngine(
                         AnalysisCycleOutcome.Completed(parsed)
                     },
                     onFailure = { err ->
-                        AnalysisCycleOutcome.Failed(err.message ?: "Unknown AI analysis error")
+                        if (err is QuotaExhaustedException) {
+                            AnalysisCycleOutcome.QuotaExhausted(
+                                err.message ?: "Free daily Workers AI quota exhausted."
+                            )
+                        } else {
+                            AnalysisCycleOutcome.Failed(err.message ?: "Unknown AI analysis error")
+                        }
                     }
                 )
             }

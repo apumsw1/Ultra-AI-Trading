@@ -176,6 +176,12 @@ class ScreenAnalysisService : Service() {
                         CaptureSessionState.onAnalysisSkipped(outcome.reason)
                     }
 
+                    is AnalysisCycleOutcome.QuotaExhausted -> {
+                        scheduler?.pause()
+                        CaptureSessionState.onQuotaExhausted(outcome.message)
+                        updateNotification("Paused — Free daily AI quota exhausted (resets 00:00 UTC)")
+                    }
+
                     is AnalysisCycleOutcome.Failed -> {
                         CaptureSessionState.onAnalysisFailure(outcome.errorMessage)
                         updateNotification("Analysis error — retrying next tick")

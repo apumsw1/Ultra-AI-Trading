@@ -4,6 +4,7 @@ export interface AnalyzeRequestBody {
   imageBase64: string;
   mimeType?: string;
   capturedAt?: string;
+  frameHash?: string;
   frameWidth?: number;
   frameHeight?: number;
   clientVersion?: string;
@@ -36,6 +37,58 @@ export interface ChartAnalysisResponse {
   insufficientInformation: boolean;
 }
 
+export const CHART_ANALYSIS_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    asset: { type: "string", description: "Visible ticker/pair symbol or UNKNOWN if unreadable." },
+    timeframe: { type: "string", description: "Visible chart timeframe (e.g. 5m, 15m, 1H) or UNKNOWN." },
+    currentPrice: { type: "string", description: "Visible current price or UNREADABLE." },
+    trend: { type: "string", enum: ["BULLISH", "BEARISH", "NEUTRAL"] },
+    trendStrength: { type: "string" },
+    confidence: { type: "integer", minimum: 0, maximum: 100 },
+    support: { type: "array", items: { type: "string" } },
+    resistance: { type: "array", items: { type: "string" } },
+    observations: { type: "array", items: { type: "string" } },
+    breakoutPossibility: { type: "string" },
+    pullbackPossibility: { type: "string" },
+    candlestickPatterns: { type: "array", items: { type: "string" } },
+    momentum: { type: "string" },
+    volatility: { type: "string" },
+    movingAverages: { type: "string" },
+    rsiMacd: { type: "string" },
+    bullishScenario: { type: "string" },
+    bearishScenario: { type: "string" },
+    invalidatingConditions: { type: "string" },
+    riskWarning: { type: "string" },
+    reasoningSummary: { type: "string" },
+    insufficientInformation: { type: "boolean" },
+  },
+  required: [
+    "asset",
+    "timeframe",
+    "currentPrice",
+    "trend",
+    "trendStrength",
+    "confidence",
+    "support",
+    "resistance",
+    "observations",
+    "breakoutPossibility",
+    "pullbackPossibility",
+    "candlestickPatterns",
+    "momentum",
+    "volatility",
+    "movingAverages",
+    "rsiMacd",
+    "bullishScenario",
+    "bearishScenario",
+    "invalidatingConditions",
+    "riskWarning",
+    "reasoningSummary",
+    "insufficientInformation",
+  ],
+} as const;
+
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export function validateAnalyzeRequest(
@@ -47,7 +100,9 @@ export function validateAnalyzeRequest(
   }
 
   const body = raw as Record<string, unknown>;
-  const imageBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
+  const rawBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
+  // Strip optional data URL prefix if present
+  const imageBase64 = rawBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, "");
   if (!imageBase64) {
     return { ok: false, error: "Missing 'imageBase64' payload.", status: 400 };
   }
@@ -73,6 +128,10 @@ export function validateAnalyzeRequest(
       imageBase64,
       mimeType,
       capturedAt: typeof body.capturedAt === "string" ? body.capturedAt : new Date().toISOString(),
+      frameHash:
+        typeof body.frameHash === "string" && body.frameHash.trim().length > 0
+          ? body.frameHash.trim()
+          : undefined,
       frameWidth: typeof body.frameWidth === "number" ? body.frameWidth : undefined,
       frameHeight: typeof body.frameHeight === "number" ? body.frameHeight : undefined,
       clientVersion: typeof body.clientVersion === "string" ? body.clientVersion : "1.0.0",

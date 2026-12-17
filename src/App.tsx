@@ -37,7 +37,7 @@ const MODULES: PreviewModule[] = [
     summary: 'Non-overlapping single-flight analysis loop (default 5s), SHA-256 duplicate-frame suppression, chart structure heuristics, and pause/resume.',
   },
   {
-    category: 'Cloudflare Worker Backend',
+    category: 'Cloudflare Worker (Free Workers AI)',
     files: [
       'cloudflare/wrangler.toml',
       'cloudflare/src/index.ts',
@@ -45,7 +45,7 @@ const MODULES: PreviewModule[] = [
       'cloudflare/src/services/ai-provider.ts',
       'cloudflare/src/schemas/analysis-schema.ts',
     ],
-    summary: 'Bearer token auth, per-IP rate limiting, strict request/response schema validation, ephemeral memory processing, and configurable vision gateway.',
+    summary: 'Native [ai] binding running @cf/meta/llama-3.2-11b-vision-instruct on Cloudflare Free tier (10,000 Neurons/day), APP_AUTH_TOKEN only, rate limit, deduplication, and quota auto-pause.',
   },
   {
     category: 'Unit Tests & GitHub Actions CI',
@@ -95,15 +95,15 @@ export function App() {
         <section className="grid gap-8 lg:grid-cols-12 items-start">
           <div className="lg:col-span-7 space-y-5">
             <div className="text-xs font-mono text-red-400">
-              com.ultravision.aitrader · Native Android + Cloudflare Worker
+              com.ultravision.aitrader · Free Cloudflare Workers AI (@cf/meta/llama-3.2-11b-vision-instruct)
             </div>
             <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">
-              Native Android Visual Chart Assistant &amp; Cloudflare Pipeline
+              Native Android Visual Chart Assistant &amp; Free Workers AI Proxy
             </h1>
             <p className="text-sm leading-relaxed text-slate-300 max-w-2xl">
               Complete Kotlin/Compose Android project with a movable Red 3D floating AI bubble,
               authorized MediaProjection screen capture, non-overlapping 5-second visual chart
-              analysis, strict JSON validation, and a GitHub Actions APK build workflow.
+              analysis on Cloudflare Workers AI Free tier, and automatic pause on daily quota exhaustion.
             </p>
 
             <div className="rounded-xl border border-amber-700/50 bg-amber-950/20 p-4 text-xs text-amber-200 flex items-start gap-3">
@@ -172,8 +172,8 @@ export function App() {
                   <div className="rounded-lg border border-red-950/80 bg-[#171720] p-3 space-y-1.5">
                     <div className="font-mono text-[10px] text-red-400">AI ANALYSIS</div>
                     <div className="text-slate-300">
-                      Connect your deployed Cloudflare Worker URL and grant MediaProjection consent
-                      on Android to stream live 5-second visual chart observations.
+                      Connect your free Cloudflare Workers AI proxy URL and grant MediaProjection
+                      consent on Android to stream live 5-second visual chart observations.
                     </div>
                   </div>
 
@@ -229,19 +229,19 @@ export function App() {
         <section id="ci" className="rounded-xl border border-red-950/60 bg-[#111218] p-6 space-y-4">
           <h2 className="text-lg font-semibold text-white flex items-center gap-2">
             <Terminal className="h-5 w-5 text-red-400" />
-            Cloudflare Deployment &amp; GitHub Actions Build
+            Free Cloudflare Workers AI &amp; GitHub Actions Build
           </h2>
           <div className="grid gap-6 md:grid-cols-2 text-xs text-slate-300">
             <div className="space-y-2">
               <div className="font-semibold text-white flex items-center gap-1.5">
                 <Activity className="h-4 w-4 text-red-400" />
-                1. Deploy Cloudflare Worker
+                1. Deploy Free Cloudflare Worker ([ai] binding)
               </div>
               <pre className="rounded-lg bg-[#07070A] p-3 font-mono text-[11px] text-slate-200 overflow-x-auto">
 {`cd cloudflare
 npm install
-# Set AI_PROVIDER_URL & AI_MODEL_ID in wrangler.toml
-npx wrangler secret put AI_API_KEY
+npx wrangler login
+# Accept Meta Llama 3.2 license once, then:
 npx wrangler secret put APP_AUTH_TOKEN
 npm run deploy`}
               </pre>

@@ -8,6 +8,7 @@ import com.ultravision.aitrader.models.ChartDetectionResult
 import com.ultravision.aitrader.models.TrendDirection
 import com.ultravision.aitrader.network.AnalysisRepository
 import com.ultravision.aitrader.network.ApiClient
+import com.ultravision.aitrader.network.QuotaExhaustedException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -159,5 +160,24 @@ class ScreenAnalysisEngineTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun `surfaces quota exhaustion cleanly without fabricated analysis`() = runTest {
+        val engine = ScreenAnalysisEngine(
+            captureFrame = { sampleFrame("hash-quota") },
+            submitAnalysis = {
+                Result.failure(
+                    QuotaExhaustedException(
+                        "Cloudflare Workers AI daily free quota (10,000 Neurons/day) exhausted."
+                    )
+                )
+            }
+        )
+
+        val outcome = engine.runCycle(forceManual = false)
+        assertTrue(outcome is AnalysisCycleOutcome.QuotaExhausted)
+        val msg = (outcome as AnalysisCycleOutcome.QuotaExhausted).message
+        assertTrue(msg.contains("10,000 Neurons/day"))
     }
 }
