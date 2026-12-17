@@ -21,6 +21,17 @@ enum class TrendDirection {
     }
 }
 
+data class DailyUsageInfo(
+    val utcDay: String,
+    val resetAtUtc: String,
+    val requestsToday: Int,
+    val dailyRequestCap: Int,
+    val estimatedNeuronsToday: Int,
+    val dailyNeuronBudget: Int,
+    val isEstimated: Boolean,
+    val globalEnforced: Boolean
+)
+
 data class AnalysisResult(
     val success: Boolean,
     val timestamp: String,
@@ -46,7 +57,8 @@ data class AnalysisResult(
     val riskWarning: String,
     val reasoningSummary: String,
     val insufficientInformation: Boolean,
-    val statusMessage: String = ""
+    val statusMessage: String = "",
+    val usageInfo: DailyUsageInfo? = null
 ) {
     companion object {
         const val INSUFFICIENT_INFO_TEXT = "Insufficient visual information."
@@ -145,9 +157,10 @@ object AnalysisResponseParser {
                 "reasoningSummary",
                 observations.firstOrNull() ?: if (insufficient) AnalysisResult.INSUFFICIENT_INFO_TEXT else ""
             )
+            val usageInfo = parseUsageInfo(obj.get("usage"))
 
             if (insufficient && observations.isEmpty()) {
-                return Result.success(AnalysisResult.insufficient(timestamp))
+                return Result.success(AnalysisResult.insufficient(timestamp).copy(usageInfo = usageInfo))
             }
 
             Result.success(
@@ -184,12 +197,30 @@ object AnalysisResponseParser {
                     riskWarning = riskWarning,
                     reasoningSummary = reasoningSummary.ifBlank { AnalysisResult.INSUFFICIENT_INFO_TEXT },
                     insufficientInformation = insufficient,
-                    statusMessage = if (insufficient) AnalysisResult.INSUFFICIENT_INFO_TEXT else "Analysis updated"
+                    statusMessage = if (insufficient) AnalysisResult.INSUFFICIENT_INFO_TEXT else "Analysis updated",
+                    usageInfo = usageInfo
                 )
             )
         } catch (ex: Exception) {
             Result.failure(IllegalArgumentException("Invalid AI response payload: ${ex.message}", ex))
         }
+    }
+
+    fun parseUsageInfo(el: JsonElement?): DailyUsageInfo? {
+        if (el == null || !el.isJsonObject) return null
+        val obj = el.asJsonObject
+        return runCatching {
+            DailyUsageInfo(
+                utcDay = obj.optString("utcDay", ""),
+                resetAtUtc = obj.optString("resetAtUtc", ""),
+                requestsToday = obj.optInt("requestsToday", 0),
+                dailyRequestCap = obj.optInt("dailyRequestCap", 180),
+                estimatedNeuronsToday = obj.optInt("estimatedNeuronsToday", 0),
+                dailyNeuronBudget = obj.optInt("dailyNeuronBudget", 9000),
+                isEstimated = obj.optBoolean("isEstimated", true),
+                globalEnforced = obj.optBoolean("globalEnforced", false)
+            )
+        }.getOrNull()
     }
 
     fun toJson(result: AnalysisResult): String = gson.toJson(result)

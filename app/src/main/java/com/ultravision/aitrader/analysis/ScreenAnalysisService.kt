@@ -21,6 +21,7 @@ import com.ultravision.aitrader.network.AnalysisRepository
 import com.ultravision.aitrader.network.ApiClient
 import com.ultravision.aitrader.security.SecureConfigStore
 import com.ultravision.aitrader.settings.AppSettings
+import com.ultravision.aitrader.settings.AppSettingsData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,10 +38,12 @@ class ScreenAnalysisService : Service() {
     private lateinit var repository: AnalysisRepository
     private lateinit var captureManager: ScreenCaptureManager
     private lateinit var chartDetector: ChartDetectionManager
+    private lateinit var budgetTracker: CloudBudgetTracker
     private lateinit var analysisEngine: ScreenAnalysisEngine
     private var scheduler: AnalysisScheduler? = null
 
-    private var cachedBackendUrl: String = ""
+    @Volatile
+    private var cachedSettings: AppSettingsData = AppSettingsData()
 
     override fun onCreate() {
         super.onCreate()
@@ -53,6 +56,7 @@ class ScreenAnalysisService : Service() {
             }
         )
         chartDetector = ChartDetectionManager()
+        budgetTracker = CloudBudgetTracker()
         captureManager = ScreenCaptureManager(this) {
             serviceScope.launch {
                 scheduler?.stop()
@@ -78,17 +82,37 @@ class ScreenAnalysisService : Service() {
                 }
             },
             submitAnalysis = { payload ->
-                val url = cachedBackendUrl.ifBlank { appSettings.getCurrentSettings().backendBaseUrl }
+                val url = cachedSettings.backendBaseUrl.ifBlank {
+                    appSettings.getCurrentSettings().backendBaseUrl
+                }
                 repository.submitFrameForAnalysis(url, payload)
             },
-            clientVersion = BuildConfig.VERSION_NAME
+            clientVersion = BuildConfig.VERSION_NAME,
+            budgetTracker = budgetTracker,
+            configProvider = {
+                val current = appSettings.getCurrentSettings()
+                SmartCloudConfig(
+                    cloudCooldownSeconds = current.cloudCooldownSeconds,
+                    periodicCloudIntervalSeconds = current.periodicCloudIntervalSeconds,
+                    visualChangeThresholdPct = current.visualChangeThresholdPct
+                )
+            },
+            isWorkerUrlValid = {
+                val url = cachedSettings.backendBaseUrl.ifBlank {
+                    appSettings.getCurrentSettings().backendBaseUrl
+                }
+                AppSettings.isValidWorkerUrl(url)
+            }
         )
 
         serviceScope.launch {
             appSettings.settingsFlow.collectLatest { settings ->
-                cachedBackendUrl = settings.backendBaseUrl
+                cachedSettings = settings
                 scheduler?.updateInterval(settings.analysisIntervalSeconds)
-                CaptureSessionState.updateInterval(settings.analysisIntervalSeconds)
+                CaptureSessionState.updateInterval(
+                    intervalSeconds = settings.analysisIntervalSeconds,
+                    cloudCooldownSeconds = settings.cloudCooldownSeconds
+                )
             }
         }
     }
@@ -110,7 +134,7 @@ class ScreenAnalysisService : Service() {
                     return START_NOT_STICKY
                 }
 
-                startForegroundWithType("Live chart analysis active")
+                startForegroundWithType("Local 5s chart monitor active")
                 val started = captureManager.startSession(resultCode, resultData)
                 if (!started) {
                     CaptureSessionState.setPermissionDenied("Unable to initialize MediaProjection session.")
@@ -120,16 +144,16 @@ class ScreenAnalysisService : Service() {
 
                 serviceScope.launch {
                     val settings = appSettings.getCurrentSettings()
-                    cachedBackendUrl = settings.backendBaseUrl
-                    startScheduler(settings.analysisIntervalSeconds)
+                    cachedSettings = settings
                     CaptureSessionState.setActive(settings.analysisIntervalSeconds)
+                    startScheduler(settings.analysisIntervalSeconds)
                 }
             }
 
             ACTION_PAUSE -> {
                 scheduler?.pause()
                 CaptureSessionState.setPaused()
-                updateNotification("Screen analysis paused")
+                updateNotification("Screen monitoring paused")
             }
 
             ACTION_RESUME -> {
@@ -137,7 +161,7 @@ class ScreenAnalysisService : Service() {
                 serviceScope.launch {
                     val interval = appSettings.getCurrentSettings().analysisIntervalSeconds
                     CaptureSessionState.setResumed(interval)
-                    updateNotification("Live chart analysis active (${interval}s)")
+                    updateNotification("Local chart monitoring active (${interval}s)")
                 }
             }
 
@@ -164,7 +188,11 @@ class ScreenAnalysisService : Service() {
                 CaptureSessionState.setAnalyzing(true)
                 when (val outcome = analysisEngine.runCycle(forceManual = forceManual)) {
                     is AnalysisCycleOutcome.Completed -> {
-                        CaptureSessionState.onAnalysisSuccess(outcome.result)
+                        CaptureSessionState.onAnalysisSuccess(
+                            result = outcome.result,
+                            usageSummary = outcome.usageSummary,
+                            nextEligibleEpochMs = outcome.nextEligibleEpochMs
+                        )
                         appSettings.appendAnalysisHistory(outcome.result)
                         val summary = if (outcome.result.insufficientInformation) {
                             "Insufficient visual info"
@@ -175,18 +203,31 @@ class ScreenAnalysisService : Service() {
                     }
 
                     is AnalysisCycleOutcome.Skipped -> {
-                        CaptureSessionState.onAnalysisSkipped(outcome.reason)
+                        CaptureSessionState.onAnalysisSkipped(
+                            reason = outcome.reason,
+                            cloudStatus = outcome.cloudStatus,
+                            nextEligibleEpochMs = outcome.nextEligibleEpochMs,
+                            usageSummary = outcome.usageSummary
+                        )
                     }
 
                     is AnalysisCycleOutcome.QuotaExhausted -> {
-                        scheduler?.pause()
-                        CaptureSessionState.onQuotaExhausted(outcome.message)
-                        updateNotification("Paused — Free daily AI quota exhausted (resets 00:00 UTC)")
+                        // Keep 5-second local monitoring running while blocking Cloud AI uploads until 00:00 UTC.
+                        CaptureSessionState.onQuotaExhausted(
+                            message = outcome.message,
+                            usageSummary = outcome.usageSummary
+                        )
+                        updateNotification("Local 5s active — Daily Cloud AI limit reached (00:00 UTC reset)")
                     }
 
                     is AnalysisCycleOutcome.Failed -> {
-                        CaptureSessionState.onAnalysisFailure(outcome.errorMessage)
-                        updateNotification("Analysis error — retrying next tick")
+                        // Keep 5-second local monitoring active even when Cloud AI is offline or errored.
+                        CaptureSessionState.onAnalysisFailure(
+                            errorMessage = outcome.errorMessage,
+                            nextEligibleEpochMs = outcome.nextEligibleEpochMs,
+                            usageSummary = outcome.usageSummary
+                        )
+                        updateNotification("Local 5s active — Cloud AI unavailable")
                     }
                 }
             }
@@ -249,7 +290,7 @@ class ScreenAnalysisService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("ULTRA AI TRADER — Screen Analysis")
+            .setContentTitle("ULTRA AI TRADER — Smart Monitoring")
             .setContentText(contentText)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -268,7 +309,7 @@ class ScreenAnalysisService : Service() {
             getString(R.string.notification_channel_analysis),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Visible indicator while ULTRA AI TRADER is analyzing screen charts."
+            description = "Visible indicator while ULTRA AI TRADER monitors screen charts."
         }
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(channel)

@@ -36,8 +36,9 @@ function constantTimeEquals(a: string, b: string): boolean {
 
 function isAuthorized(request: Request, env: Env): boolean {
   const expectedToken = env.APP_AUTH_TOKEN?.trim();
+  // APP_AUTH_TOKEN is optional; allow requests when unset.
   if (!expectedToken) {
-    return false;
+    return true;
   }
   const authHeader = request.headers.get("authorization") ?? "";
   if (!authHeader.startsWith("Bearer ")) {
@@ -45,6 +46,10 @@ function isAuthorized(request: Request, env: Env): boolean {
   }
   const provided = authHeader.slice("Bearer ".length).trim();
   return constantTimeEquals(provided, expectedToken);
+}
+
+export function resetRateLimitForTests(): void {
+  rateWindowMap.clear();
 }
 
 export default {
@@ -57,7 +62,8 @@ export default {
 
     if (url.pathname === "/api/health" && request.method === "GET") {
       const modelId = env.AI_MODEL_ID?.trim() || "@cf/meta/llama-3.2-11b-vision-instruct";
-      const usage = getDailyUsageSnapshot(env.DAILY_FREE_REQUEST_CAP);
+      const usage = await getDailyUsageSnapshot(env);
+      const authRequired = Boolean(env.APP_AUTH_TOKEN?.trim());
 
       return jsonResponse(
         {
@@ -67,7 +73,8 @@ export default {
           provider: "cloudflare-workers-ai",
           model: modelId,
           providerConfigured: Boolean(env.AI),
-          authConfigured: Boolean(env.APP_AUTH_TOKEN?.trim()),
+          authRequired,
+          authConfigured: authRequired,
           dailyUsage: usage,
           timestamp: new Date().toISOString(),
         },

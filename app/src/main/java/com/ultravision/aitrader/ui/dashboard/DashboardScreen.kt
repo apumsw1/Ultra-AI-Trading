@@ -101,8 +101,17 @@ fun DashboardScreen(
                 fontSize = 12.sp
             )
             Spacer(modifier = Modifier.height(10.dp))
-            KeyValueRow("Interval", "${intervalSeconds}s (configurable)")
-            KeyValueRow("Last Analysis", uiState.lastAnalysisTimestamp)
+            KeyValueRow("Local Monitor", "${intervalSeconds}s (independent of cloud)")
+            KeyValueRow(
+                "Cloud AI",
+                "${uiState.cloudAiStatus.label} · Next: ${uiState.nextEligibleCloudTimestamp}",
+                valueColor = when (uiState.cloudAiStatus) {
+                    com.ultravision.aitrader.capture.CloudAiStatus.READY -> UltraColors.BullishGreen
+                    com.ultravision.aitrader.capture.CloudAiStatus.COOLDOWN -> UltraColors.WarningAmber
+                    else -> UltraColors.BearishRed
+                }
+            )
+            KeyValueRow("Last Cloud Analysis", uiState.lastCloudAnalysisTimestamp)
             KeyValueRow(
                 "Overlay Bubble",
                 if (uiState.overlayActive) "Visible over apps" else "Stopped",

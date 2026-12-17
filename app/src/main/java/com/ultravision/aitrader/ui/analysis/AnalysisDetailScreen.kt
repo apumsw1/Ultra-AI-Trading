@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ultravision.aitrader.capture.CaptureUiState
+import com.ultravision.aitrader.capture.CloudAiStatus
 import com.ultravision.aitrader.models.AnalysisResult
 import com.ultravision.aitrader.models.TrendDirection
 import com.ultravision.aitrader.ui.components.KeyValueRow
@@ -41,6 +42,39 @@ fun AnalysisDetailScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Compact Hybrid Local + Smart Cloud Status Block
+        val cloudColor = when (uiState.cloudAiStatus) {
+            CloudAiStatus.READY -> UltraColors.BullishGreen
+            CloudAiStatus.COOLDOWN -> UltraColors.WarningAmber
+            CloudAiStatus.DAILY_LIMIT, CloudAiStatus.UNAVAILABLE -> UltraColors.BearishRed
+        }
+        RedGlowCard(glowing = uiState.localMonitoringActive) {
+            SectionTitle("SMART AI PIPELINE STATUS")
+            Spacer(modifier = Modifier.height(6.dp))
+            KeyValueRow(
+                "Local Monitoring",
+                if (uiState.localMonitoringActive) "ACTIVE (${uiState.intervalSeconds}s)" else "STOPPED",
+                if (uiState.localMonitoringActive) UltraColors.BullishGreen else UltraColors.TextSecondary
+            )
+            KeyValueRow("Cloud AI", uiState.cloudAiStatus.label, cloudColor)
+            KeyValueRow("Last Cloud Analysis", uiState.lastCloudAnalysisTimestamp)
+            KeyValueRow("Next Eligible", uiState.nextEligibleCloudTimestamp)
+            if (uiState.dailyUsageSummary.isNotBlank()) {
+                KeyValueRow("Daily AI Usage", uiState.dailyUsageSummary)
+            }
+            if (!uiState.lastSkipReason.isNullOrBlank()) {
+                KeyValueRow(
+                    "Skip / Status",
+                    uiState.lastSkipReason,
+                    if (uiState.cloudAiStatus == CloudAiStatus.DAILY_LIMIT || uiState.cloudAiStatus == CloudAiStatus.UNAVAILABLE) {
+                        UltraColors.WarningAmber
+                    } else {
+                        UltraColors.TextSecondary
+                    }
+                )
+            }
+        }
+
         if (active == null) {
             RedGlowCard {
                 SectionTitle("AI LIVE ANALYSIS")

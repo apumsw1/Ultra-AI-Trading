@@ -28,6 +28,10 @@ jobs:
         working-directory: cloudflare
         run: npm run typecheck
 
+      - name: Run Cloudflare Worker unit tests
+        working-directory: cloudflare
+        run: npm test
+
   android-build:
     name: Build & Test ULTRA AI TRADER (Android)
     runs-on: ubuntu-latest

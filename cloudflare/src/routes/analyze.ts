@@ -15,7 +15,7 @@ export async function handleAnalyzeRoute(request: Request, env: AnalyzeEnv): Pro
     return jsonResponse({ success: false, error: "Content-Type must be application/json." }, 415);
   }
 
-  const maxBytes = Number(env.MAX_IMAGE_BYTES ?? 480_000) || 480_000;
+  const maxBytes = Number(env.MAX_IMAGE_BYTES ?? 360_000) || 360_000;
   const contentLengthHeader = request.headers.get("content-length");
   if (contentLengthHeader && Number(contentLengthHeader) > maxBytes * 1.6) {
     return jsonResponse({ success: false, error: "Request payload too large." }, 413);
@@ -53,6 +53,7 @@ export async function handleAnalyzeRoute(request: Request, env: AnalyzeEnv): Pro
           success: false,
           quotaExhausted: err.quotaExhausted,
           error: err.message,
+          ...(err.usage ? { usage: err.usage } : {}),
         },
         err.httpStatus
       );

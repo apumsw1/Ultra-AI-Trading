@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ultravision.aitrader.BuildConfig
 import com.ultravision.aitrader.models.ConnectionTestResult
+import com.ultravision.aitrader.settings.AppSettings
 import com.ultravision.aitrader.settings.AppSettingsData
 import com.ultravision.aitrader.ui.components.KeyValueRow
 import com.ultravision.aitrader.ui.components.Red3DButton
@@ -48,6 +49,8 @@ fun SettingsScreen(
     isTestingConnection: Boolean,
     onToggleBubbleSetting: (Boolean) -> Unit,
     onUpdateInterval: (Int) -> Unit,
+    onUpdateCloudCooldown: (Int) -> Unit,
+    onUpdatePeriodicCloudInterval: (Int) -> Unit,
     onSaveBackendUrl: (String) -> Unit,
     onSaveAuthToken: (String) -> Unit,
     onTestConnection: (String) -> Unit,
@@ -59,7 +62,14 @@ fun SettingsScreen(
     var intervalSlider by remember(settings.analysisIntervalSeconds) {
         mutableFloatStateOf(settings.analysisIntervalSeconds.toFloat())
     }
+    var cooldownSlider by remember(settings.cloudCooldownSeconds) {
+        mutableFloatStateOf(settings.cloudCooldownSeconds.toFloat())
+    }
+    var periodicSlider by remember(settings.periodicCloudIntervalSeconds) {
+        mutableFloatStateOf(settings.periodicCloudIntervalSeconds.toFloat())
+    }
     var savedFeedback by remember { mutableStateOf<String?>(null) }
+    var feedbackError by remember { mutableStateOf(false) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = UltraColors.Ruby,
@@ -77,7 +87,7 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         RedGlowCard {
-            SectionTitle("OVERLAY & SESSION CONTROLS")
+            SectionTitle("OVERLAY & SMART MONITORING CONTROLS")
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -108,7 +118,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Analysis Interval: ${intervalSlider.roundToInt()} seconds (Default: 5s)",
+                text = "Local Monitoring Interval: ${intervalSlider.roundToInt()}s (Default: 5s)",
                 color = UltraColors.TextPrimary,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.5.sp
@@ -125,6 +135,47 @@ fun SettingsScreen(
                     activeTrackColor = UltraColors.Crimson
                 )
             )
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Cloud AI Cooldown: ${cooldownSlider.roundToInt()}s (Default: 30s)",
+                color = UltraColors.TextPrimary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.5.sp
+            )
+            Slider(
+                value = cooldownSlider,
+                onValueChange = { cooldownSlider = it },
+                onValueChangeFinished = {
+                    onUpdateCloudCooldown(cooldownSlider.roundToInt())
+                },
+                valueRange = AppSettingsData.MIN_CLOUD_COOLDOWN_SECONDS.toFloat()..AppSettingsData.MAX_CLOUD_COOLDOWN_SECONDS.toFloat(),
+                colors = SliderDefaults.colors(
+                    thumbColor = UltraColors.Ruby,
+                    activeTrackColor = UltraColors.Crimson
+                )
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Periodic Cloud Refresh: ${periodicSlider.roundToInt()}s (Default: 120s)",
+                color = UltraColors.TextPrimary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.5.sp
+            )
+            Slider(
+                value = periodicSlider,
+                onValueChange = { periodicSlider = it },
+                onValueChangeFinished = {
+                    onUpdatePeriodicCloudInterval(periodicSlider.roundToInt())
+                },
+                valueRange = AppSettingsData.MIN_PERIODIC_CLOUD_INTERVAL_SECONDS.toFloat()..AppSettingsData.MAX_PERIODIC_CLOUD_INTERVAL_SECONDS.toFloat(),
+                colors = SliderDefaults.colors(
+                    thumbColor = UltraColors.Ruby,
+                    activeTrackColor = UltraColors.Crimson
+                )
+            )
+
             Spacer(modifier = Modifier.height(8.dp))
             Red3DButton(
                 text = if (isSessionRunning) "Stop Active Analysis Session" else "Start Analysis Session",
@@ -140,7 +191,8 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = urlInput,
                 onValueChange = { urlInput = it },
-                label = { Text("Worker HTTPS URL") },
+                label = { Text("Deployed Worker HTTPS URL") },
+                placeholder = { Text("https://ultra-ai-trader-worker.<subdomain>.workers.dev") },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
@@ -152,9 +204,9 @@ fun SettingsScreen(
                 label = {
                     Text(
                         if (hasAuthTokenSaved) {
-                            "App Auth Token (Stored securely — enter to replace)"
+                            "Optional App Auth Token (Stored — enter to replace)"
                         } else {
-                            "App Auth Token (Bearer secret)"
+                            "Optional App Auth Token (Leave blank if not set on Worker)"
                         }
                     )
                 },
@@ -171,12 +223,23 @@ fun SettingsScreen(
                 Red3DButton(
                     text = "Save Config",
                     onClick = {
-                        onSaveBackendUrl(urlInput)
-                        if (tokenInput.isNotBlank()) {
-                            onSaveAuthToken(tokenInput)
-                            tokenInput = ""
+                        val validUrl = urlInput.isBlank() || AppSettings.isValidWorkerUrl(urlInput)
+                        if (!validUrl) {
+                            feedbackError = true
+                            savedFeedback = "Enter a valid Cloudflare Worker HTTPS URL."
+                        } else {
+                            onSaveBackendUrl(urlInput)
+                            if (tokenInput.isNotBlank()) {
+                                onSaveAuthToken(tokenInput)
+                                tokenInput = ""
+                            }
+                            feedbackError = false
+                            savedFeedback = if (urlInput.isBlank()) {
+                                "Worker URL cleared. Local monitoring remains offline until configured."
+                            } else {
+                                "Configuration saved securely."
+                            }
                         }
-                        savedFeedback = "Configuration saved securely."
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -193,7 +256,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = savedFeedback!!,
-                    color = UltraColors.BullishGreen,
+                    color = if (feedbackError) UltraColors.BearishRed else UltraColors.BullishGreen,
                     fontSize = 12.sp
                 )
             }
@@ -213,7 +276,7 @@ fun SettingsScreen(
             SectionTitle("PRIVACY, HISTORY & BUILD INFO")
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Screenshots are compressed in memory and sent over HTTPS to your free-tier Cloudflare Workers AI proxy only while capture is active. No external paid AI keys are used, and screenshots are never stored.",
+                text = "Local 5-second monitoring checks chart changes on-device first. Cropped chart frames are sent over HTTPS to your free-tier Cloudflare Workers AI proxy only when meaningful movement, periodic refresh, or Analyze Now triggers.",
                 color = UltraColors.TextSecondary,
                 fontSize = 12.sp
             )
@@ -226,6 +289,7 @@ fun SettingsScreen(
                 text = "Clear Local Analysis History",
                 onClick = {
                     onClearHistory()
+                    feedbackError = false
                     savedFeedback = "Local analysis history cleared."
                 },
                 secondaryDark = true,

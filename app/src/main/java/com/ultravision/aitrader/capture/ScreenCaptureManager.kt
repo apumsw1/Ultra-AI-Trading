@@ -117,7 +117,8 @@ class ScreenCaptureManager(
             val reader = synchronized(this@ScreenCaptureManager) { imageReader } ?: return@withContext null
             var image: Image? = null
             var rawBitmap: Bitmap? = null
-            var croppedBitmap: Bitmap? = null
+            var unpaddedBitmap: Bitmap? = null
+            var chartBitmap: Bitmap? = null
 
             try {
                 image = reader.acquireLatestImage() ?: return@withContext null
@@ -134,7 +135,7 @@ class ScreenCaptureManager(
                 rawBitmap = sourceBitmap
                 sourceBitmap.copyPixelsFromBuffer(buffer)
 
-                val finalBitmap = if (paddedWidth != captureWidth) {
+                val fullBitmap = if (paddedWidth != captureWidth) {
                     Bitmap.createBitmap(sourceBitmap, 0, 0, captureWidth, captureHeight).also {
                         sourceBitmap.recycle()
                         rawBitmap = null
@@ -143,35 +144,76 @@ class ScreenCaptureManager(
                     rawBitmap = null
                     sourceBitmap
                 }
-                croppedBitmap = finalBitmap
+                unpaddedBitmap = fullBitmap
 
-                val jpegBytes = compressToLimit(finalBitmap, maxJpegBytes)
-                croppedBitmap = null
+                val cropped = cropAndResizeChartRegion(fullBitmap)
+                if (cropped !== fullBitmap) {
+                    fullBitmap.recycle()
+                }
+                unpaddedBitmap = null
+                chartBitmap = cropped
+
+                val jpegBytes = compressToLimit(cropped, maxJpegBytes)
+                chartBitmap = null
                 CapturedFrame(
-                    bitmap = finalBitmap,
+                    bitmap = cropped,
                     jpegBytes = jpegBytes,
-                    width = finalBitmap.width,
-                    height = finalBitmap.height
+                    width = cropped.width,
+                    height = cropped.height
                 )
             } catch (_: Exception) {
                 rawBitmap?.recycle()
-                croppedBitmap?.recycle()
+                unpaddedBitmap?.recycle()
+                chartBitmap?.recycle()
                 null
             } finally {
                 image?.close()
             }
         }
 
+    /**
+     * Crops away system status bar, top chrome, and bottom navigation/order buttons while keeping
+     * the full candlestick region and right-side price axis intact and readable.
+     */
+    private fun cropAndResizeChartRegion(source: Bitmap): Bitmap {
+        val srcW = source.width
+        val srcH = source.height
+        if (srcW < 320 || srcH < 320) return source
+
+        val cropLeft = (srcW * 0.01f).toInt().coerceAtLeast(0)
+        val cropTop = (srcH * 0.07f).toInt().coerceAtLeast(0)
+        val cropRight = (srcW * 0.99f).toInt().coerceAtMost(srcW)
+        val cropBottom = (srcH * 0.86f).toInt().coerceAtMost(srcH)
+
+        val cropW = (cropRight - cropLeft).coerceAtLeast(srcW / 2)
+        val cropH = (cropBottom - cropTop).coerceAtLeast(srcH / 2)
+
+        val roiBitmap = Bitmap.createBitmap(source, cropLeft, cropTop, cropW, cropH)
+        if (roiBitmap.width <= MAX_UPLOAD_WIDTH && roiBitmap.height <= MAX_UPLOAD_HEIGHT) {
+            return roiBitmap
+        }
+
+        val widthRatio = MAX_UPLOAD_WIDTH.toFloat() / roiBitmap.width.toFloat()
+        val heightRatio = MAX_UPLOAD_HEIGHT.toFloat() / roiBitmap.height.toFloat()
+        val scale = minOf(widthRatio, heightRatio, 1f)
+        val targetW = (roiBitmap.width * scale).toInt().coerceAtLeast(360)
+        val targetH = (roiBitmap.height * scale).toInt().coerceAtLeast(360)
+
+        return Bitmap.createScaledBitmap(roiBitmap, targetW, targetH, true).also {
+            roiBitmap.recycle()
+        }
+    }
+
     private fun compressToLimit(bitmap: Bitmap, maxBytes: Int): ByteArray {
         val stream = ByteArrayOutputStream()
-        var quality = 82
-        while (quality >= 40) {
+        var quality = 80
+        while (quality >= 52) {
             stream.reset()
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
             if (stream.size() <= maxBytes) {
                 break
             }
-            quality -= 10
+            quality -= 7
         }
         return stream.toByteArray()
     }
@@ -196,6 +238,8 @@ class ScreenCaptureManager(
 
     companion object {
         private const val MAX_CAPTURE_WIDTH = 1080
-        const val MAX_JPEG_BYTES = 450 * 1024
+        private const val MAX_UPLOAD_WIDTH = 960
+        private const val MAX_UPLOAD_HEIGHT = 1280
+        const val MAX_JPEG_BYTES = 340 * 1024
     }
 }

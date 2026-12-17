@@ -1,9 +1,11 @@
 package com.ultravision.aitrader.analysis
 
+import com.ultravision.aitrader.capture.CloudAiStatus
 import com.ultravision.aitrader.models.AnalysisRequestPayload
 import com.ultravision.aitrader.models.AnalysisResult
 import com.ultravision.aitrader.models.ChartDetectionResult
 import com.ultravision.aitrader.network.QuotaExhaustedException
+import com.ultravision.aitrader.settings.AppSettingsData
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -19,35 +21,69 @@ data class PreparedScreenFrame(
     val detection: ChartDetectionResult
 )
 
+data class SmartCloudConfig(
+    val cloudCooldownSeconds: Int = AppSettingsData.DEFAULT_CLOUD_COOLDOWN_SECONDS,
+    val periodicCloudIntervalSeconds: Int = AppSettingsData.DEFAULT_PERIODIC_CLOUD_INTERVAL_SECONDS,
+    val visualChangeThresholdPct: Int = AppSettingsData.DEFAULT_CHANGE_THRESHOLD_PCT
+)
+
 sealed interface AnalysisCycleOutcome {
-    data class Completed(val result: AnalysisResult) : AnalysisCycleOutcome
-    data class Skipped(val reason: String) : AnalysisCycleOutcome
-    data class QuotaExhausted(val message: String) : AnalysisCycleOutcome
-    data class Failed(val errorMessage: String) : AnalysisCycleOutcome
+    data class Completed(
+        val result: AnalysisResult,
+        val usageSummary: String = "",
+        val nextEligibleEpochMs: Long? = null
+    ) : AnalysisCycleOutcome
+
+    data class Skipped(
+        val reason: String,
+        val cloudStatus: CloudAiStatus = CloudAiStatus.READY,
+        val nextEligibleEpochMs: Long? = null,
+        val usageSummary: String = ""
+    ) : AnalysisCycleOutcome
+
+    data class QuotaExhausted(
+        val message: String,
+        val usageSummary: String = ""
+    ) : AnalysisCycleOutcome
+
+    data class Failed(
+        val errorMessage: String,
+        val nextEligibleEpochMs: Long? = null,
+        val usageSummary: String = ""
+    ) : AnalysisCycleOutcome
 }
 
 class ScreenAnalysisEngine(
     private val captureFrame: suspend () -> PreparedScreenFrame?,
     private val submitAnalysis: suspend (AnalysisRequestPayload) -> Result<AnalysisResult>,
     private val clientVersion: String = "1.0.0",
-    private val maxUploadBytes: Int = 512 * 1024
+    private val maxUploadBytes: Int = 380 * 1024,
+    private val budgetTracker: CloudBudgetTracker = CloudBudgetTracker(),
+    private val configProvider: suspend () -> SmartCloudConfig = { SmartCloudConfig() },
+    private val isWorkerUrlValid: suspend () -> Boolean = { true },
+    private val nowMillis: () -> Long = { System.currentTimeMillis() }
 ) {
 
     private val executionMutex = Mutex()
     private val activeRequestJob = AtomicReference<Job?>(null)
-    private var lastAnalyzedFrameHash: String? = null
+    private var lastAnalyzedDetection: ChartDetectionResult? = null
 
     /**
-     * Executes a single analysis cycle.
-     * - Never allows overlapping requests (drops or cancels stale if manual).
-     * - Skips unchanged duplicate frames on automatic ticks.
-     * - Returns Insufficient visual information if frame is black/protected or lacks chart visuals.
+     * Executes a single hybrid local + cloud analysis cycle:
+     * 1. Captures cropped chart frame locally every 5s (independent of cloud cooldown).
+     * 2. Detects black/protected screens locally without spending cloud calls.
+     * 3. Evaluates perceptual dHash, right-edge candle activity, and price-axis movement locally.
+     * 4. Calls Cloud AI only on meaningful change / candle / price move / periodic interval / manual trigger,
+     *    subject to cooldown (default 30s), daily budget, and error backoff.
      */
     suspend fun runCycle(forceManual: Boolean = false): AnalysisCycleOutcome {
         if (forceManual) {
             activeRequestJob.getAndSet(null)?.cancel()
         } else if (!executionMutex.tryLock()) {
-            return AnalysisCycleOutcome.Skipped("Skipped tick — previous analysis still in progress")
+            return AnalysisCycleOutcome.Skipped(
+                reason = "Skipped tick — previous analysis still in progress",
+                usageSummary = budgetTracker.getUsageSummaryText()
+            )
         }
 
         if (forceManual) {
@@ -60,39 +96,78 @@ class ScreenAnalysisEngine(
                 activeRequestJob.set(job)
 
                 val frame = captureFrame()
-                    ?: return@coroutineScope AnalysisCycleOutcome.Skipped("No screen frame available yet")
+                    ?: return@coroutineScope AnalysisCycleOutcome.Skipped(
+                        reason = "No screen frame available yet",
+                        usageSummary = budgetTracker.getUsageSummaryText()
+                    )
 
                 if (frame.detection.isBlackOrProtected) {
-                    val nowIso = Instant.now().toString()
+                    val nowIso = Instant.ofEpochMilli(nowMillis()).toString()
                     return@coroutineScope AnalysisCycleOutcome.Completed(
-                        AnalysisResult.insufficient(
+                        result = AnalysisResult.insufficient(
                             timestamp = nowIso,
                             reason = "Insufficient visual information. Protected or blank screen detected."
-                        )
+                        ),
+                        usageSummary = budgetTracker.getUsageSummaryText()
                     )
-                }
-
-                if (!forceManual && frame.detection.frameHash == lastAnalyzedFrameHash) {
-                    return@coroutineScope AnalysisCycleOutcome.Skipped("Screen unchanged — skipped duplicate upload")
                 }
 
                 if (!forceManual && !frame.detection.chartLikelyVisible) {
-                    val nowIso = Instant.now().toString()
+                    val nowIso = Instant.ofEpochMilli(nowMillis()).toString()
                     return@coroutineScope AnalysisCycleOutcome.Completed(
-                        AnalysisResult.insufficient(
+                        result = AnalysisResult.insufficient(
                             timestamp = nowIso,
                             reason = "Insufficient visual information. ${frame.detection.reason}."
-                        )
+                        ),
+                        usageSummary = budgetTracker.getUsageSummaryText()
                     )
+                }
+
+                val config = configProvider()
+                val changeEval = LocalChartComparator.evaluateChange(
+                    previous = lastAnalyzedDetection,
+                    current = frame.detection,
+                    changeThresholdPct = config.visualChangeThresholdPct
+                )
+
+                val gate = budgetTracker.evaluateCloudTrigger(
+                    forceManual = forceManual,
+                    workerUrlValid = isWorkerUrlValid(),
+                    cooldownSeconds = config.cloudCooldownSeconds,
+                    periodicIntervalSeconds = config.periodicCloudIntervalSeconds,
+                    changeEval = changeEval
+                )
+
+                when (gate) {
+                    is CloudGateDecision.Blocked -> {
+                        if (gate.cloudStatus == CloudAiStatus.DAILY_LIMIT) {
+                            return@coroutineScope AnalysisCycleOutcome.QuotaExhausted(
+                                message = gate.reason,
+                                usageSummary = budgetTracker.getUsageSummaryText()
+                            )
+                        }
+                        return@coroutineScope AnalysisCycleOutcome.Skipped(
+                            reason = gate.reason,
+                            cloudStatus = gate.cloudStatus,
+                            nextEligibleEpochMs = gate.nextEligibleEpochMs,
+                            usageSummary = budgetTracker.getUsageSummaryText()
+                        )
+                    }
+
+                    is CloudGateDecision.Allowed -> {
+                        // Proceed to Cloud AI upload
+                    }
                 }
 
                 if (frame.jpegBytes.size > maxUploadBytes) {
                     return@coroutineScope AnalysisCycleOutcome.Failed(
-                        "Compressed frame (${frame.jpegBytes.size / 1024}KB) exceeds upload limit."
+                        errorMessage = "Compressed chart frame (${frame.jpegBytes.size / 1024}KB) exceeds upload limit.",
+                        usageSummary = budgetTracker.getUsageSummaryText()
                     )
                 }
 
-                val nowIso = Instant.now().toString()
+                val nowMs = nowMillis()
+                val nowIso = Instant.ofEpochMilli(nowMs).toString()
                 val encoded = Base64.getEncoder().encodeToString(frame.jpegBytes)
                 val payload = AnalysisRequestPayload(
                     imageBase64 = encoded,
@@ -104,19 +179,34 @@ class ScreenAnalysisEngine(
                     clientVersion = clientVersion
                 )
 
+                budgetTracker.recordAttemptStarted()
                 val apiResult = submitAnalysis(payload)
                 apiResult.fold(
                     onSuccess = { parsed ->
-                        lastAnalyzedFrameHash = frame.detection.frameHash
-                        AnalysisCycleOutcome.Completed(parsed)
+                        lastAnalyzedDetection = frame.detection
+                        budgetTracker.recordSuccess(parsed.usageInfo)
+                        val cooldownUntil = nowMs + config.cloudCooldownSeconds.coerceAtLeast(1) * 1000L
+                        AnalysisCycleOutcome.Completed(
+                            result = parsed,
+                            usageSummary = budgetTracker.getUsageSummaryText(),
+                            nextEligibleEpochMs = cooldownUntil
+                        )
                     },
                     onFailure = { err ->
                         if (err is QuotaExhaustedException) {
+                            budgetTracker.recordQuotaExhausted()
                             AnalysisCycleOutcome.QuotaExhausted(
-                                err.message ?: "Free daily Workers AI quota exhausted."
+                                message = err.message ?: "Daily free Workers AI budget exhausted (resets 00:00 UTC).",
+                                usageSummary = budgetTracker.getUsageSummaryText()
                             )
                         } else {
-                            AnalysisCycleOutcome.Failed(err.message ?: "Unknown AI analysis error")
+                            budgetTracker.recordTransientOrNetworkFailure(config.cloudCooldownSeconds)
+                            val retryEligible = nowMillis() + config.cloudCooldownSeconds * 1000L
+                            AnalysisCycleOutcome.Failed(
+                                errorMessage = err.message ?: "Cloud AI request failed",
+                                nextEligibleEpochMs = retryEligible,
+                                usageSummary = budgetTracker.getUsageSummaryText()
+                            )
                         }
                     }
                 )
@@ -124,7 +214,10 @@ class ScreenAnalysisEngine(
         } catch (ce: CancellationException) {
             throw ce
         } catch (ex: Exception) {
-            AnalysisCycleOutcome.Failed(ex.message ?: "Unexpected analysis failure")
+            AnalysisCycleOutcome.Failed(
+                errorMessage = ex.message ?: "Unexpected analysis failure",
+                usageSummary = budgetTracker.getUsageSummaryText()
+            )
         } finally {
             activeRequestJob.set(null)
             if (executionMutex.isLocked) {
@@ -138,6 +231,7 @@ class ScreenAnalysisEngine(
     }
 
     fun resetDeduplication() {
-        lastAnalyzedFrameHash = null
+        lastAnalyzedDetection = null
+        budgetTracker.resetForSession()
     }
 }

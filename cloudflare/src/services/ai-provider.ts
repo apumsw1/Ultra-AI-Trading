@@ -3,13 +3,34 @@ import {
   sanitizeAnalysisResponse,
 } from "../schemas/analysis-schema";
 
+export interface DailyUsageSnapshot {
+  utcDay: string;
+  resetAtUtc: string;
+  requestsToday: number;
+  dailyRequestCap: number;
+  estimatedNeuronsToday: number;
+  dailyNeuronBudget: number;
+  isEstimated: boolean;
+  globalEnforced: boolean;
+  trackingMode: "kv-shared" | "isolate-memory-fallback";
+}
+
+export interface ChartAnalysisWithUsage extends ChartAnalysisResponse {
+  usage: DailyUsageSnapshot;
+  deduplicated?: boolean;
+}
+
 export interface ProviderEnv {
   AI?: Ai;
+  USAGE_KV?: KVNamespace;
   AI_MODEL_ID?: string;
   REQUEST_TIMEOUT_MS?: string;
   MAX_PROVIDER_RETRIES?: string;
   DEDUP_TTL_MS?: string;
   DAILY_FREE_REQUEST_CAP?: string;
+  DAILY_FREE_NEURON_BUDGET?: string;
+  ESTIMATED_NEURONS_PER_CALL?: string;
+  MAX_OUTPUT_TOKENS?: string;
 }
 
 export class ProviderError extends Error {
@@ -17,7 +38,8 @@ export class ProviderError extends Error {
     message: string,
     public readonly httpStatus: number,
     public readonly retryable: boolean,
-    public readonly quotaExhausted: boolean = false
+    public readonly quotaExhausted: boolean = false,
+    public readonly usage?: DailyUsageSnapshot
   ) {
     super(message);
     this.name = "ProviderError";
@@ -26,66 +48,186 @@ export class ProviderError extends Error {
 
 const DEFAULT_WORKERS_AI_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
 
-const CHART_ANALYSIS_SYSTEM_PROMPT = `You are a visual trading chart analyst for ULTRA AI TRADER.
-Analyze ONLY what is clearly visible and readable in the provided trading chart screenshot.
+// Concise strict-JSON system prompt to minimize input/output token and Neuron consumption.
+const CHART_ANALYSIS_SYSTEM_PROMPT = `Visual chart analyst for ULTRA AI TRADER. Read ONLY visible chart data.
+Rules:
+1. NEVER invent prices, tickers, timeframes, or indicators (MA/RSI/MACD). Only report what is legible.
+2. If blurry/blank/non-chart, set "insufficientInformation":true, "confidence":0, "asset":"UNKNOWN", "timeframe":"UNKNOWN", "currentPrice":"UNREADABLE", and put "Insufficient visual information." in observations & reasoningSummary.
+3. No certainty claims; include invalidatingConditions and concise riskWarning.
+4. Reply ONLY with compact valid JSON (no markdown fences) with keys:
+asset, timeframe, currentPrice, trend(BULLISH|BEARISH|NEUTRAL), trendStrength, confidence(0-100), support[], resistance[], observations[], breakoutPossibility, pullbackPossibility, candlestickPatterns[], momentum, volatility, movingAverages, rsiMacd, bullishScenario, bearishScenario, invalidatingConditions, riskWarning, reasoningSummary, insufficientInformation(boolean).`;
 
-STRICT RULES:
-1. NEVER invent or guess prices, indicator values (RSI, MACD, moving averages), asset symbols, or timeframes.
-2. Only report moving averages, RSI, or MACD values if they are actually visible and legible on the chart.
-3. If the image is blurry, dark, protected, or does not clearly show a readable trading chart, set "insufficientInformation": true, set confidence to 0, set asset and timeframe to "UNKNOWN", currentPrice to "UNREADABLE", and include "Insufficient visual information." in observations and reasoningSummary.
-4. Never present predictions as guaranteed outcomes. Always include invalidating conditions and a risk warning.
-5. Respond with ONLY valid JSON matching this exact structure (no markdown fences):
-{
-  "asset": "string or UNKNOWN",
-  "timeframe": "string or UNKNOWN",
-  "currentPrice": "string or UNREADABLE",
-  "trend": "BULLISH | BEARISH | NEUTRAL",
-  "trendStrength": "string",
-  "confidence": 0,
-  "support": ["string"],
-  "resistance": ["string"],
-  "observations": ["string"],
-  "breakoutPossibility": "string",
-  "pullbackPossibility": "string",
-  "candlestickPatterns": ["string"],
-  "momentum": "string",
-  "volatility": "string",
-  "movingAverages": "string",
-  "rsiMacd": "string",
-  "bullishScenario": "string",
-  "bearishScenario": "string",
-  "invalidatingConditions": "string",
-  "riskWarning": "string",
-  "reasoningSummary": "string",
-  "insufficientInformation": false
-}`;
-
-// Short-lived per-isolate deduplication & daily free-tier tracking
-const inFlightByHash = new Map<string, Promise<ChartAnalysisResponse>>();
+// Short-lived per-isolate deduplication & daily fallback tracking
+const inFlightByHash = new Map<string, Promise<ChartAnalysisWithUsage>>();
 const recentResultsByHash = new Map<string, { expiresAt: number; result: ChartAnalysisResponse }>();
 
 let dailyUsageUtcDay = "";
 let dailyRequestCount = 0;
+let dailyEstimatedNeurons = 0;
+let dailyUsageHasEstimate = true;
 
-function getUtcDayKey(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-export function getDailyUsageSnapshot(dailyCapRaw?: string): {
+interface KvDailyRecord {
   utcDay: string;
   requestsToday: number;
-  dailyRequestCap: number;
-} {
-  const today = getUtcDayKey();
+  estimatedNeuronsToday: number;
+  isEstimated: boolean;
+}
+
+export function getUtcDayKey(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+export function getNextUtcResetIso(now: Date = new Date()): string {
+  const nextUtcMidnight = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() + 1,
+    0,
+    0,
+    0,
+    0
+  );
+  return new Date(nextUtcMidnight).toISOString();
+}
+
+function resetMemoryIfNewUtcDay(today: string): void {
   if (dailyUsageUtcDay !== today) {
     dailyUsageUtcDay = today;
     dailyRequestCount = 0;
+    dailyEstimatedNeurons = 0;
+    dailyUsageHasEstimate = false;
   }
-  const cap = clampInt(dailyCapRaw, 180, 10, 2000);
+}
+
+export function resetDailyUsageStateForTests(): void {
+  dailyUsageUtcDay = "";
+  dailyRequestCount = 0;
+  dailyEstimatedNeurons = 0;
+  dailyUsageHasEstimate = false;
+  inFlightByHash.clear();
+  recentResultsByHash.clear();
+}
+
+export async function getDailyUsageSnapshot(
+  env: ProviderEnv | string | undefined,
+  now: Date = new Date()
+): Promise<DailyUsageSnapshot> {
+  const resolvedEnv: ProviderEnv =
+    typeof env === "string" ? { DAILY_FREE_REQUEST_CAP: env } : env ?? {};
+
+  const today = getUtcDayKey(now);
+  const resetAtUtc = getNextUtcResetIso(now);
+  const requestCap = clampInt(resolvedEnv.DAILY_FREE_REQUEST_CAP, 180, 1, 5000);
+  const neuronBudget = clampInt(resolvedEnv.DAILY_FREE_NEURON_BUDGET, 9000, 100, 10000);
+
+  resetMemoryIfNewUtcDay(today);
+
+  if (resolvedEnv.USAGE_KV) {
+    try {
+      const stored = (await resolvedEnv.USAGE_KV.get(`usage:${today}`, "json")) as KvDailyRecord | null;
+      if (stored && stored.utcDay === today) {
+        return {
+          utcDay: today,
+          resetAtUtc,
+          requestsToday: stored.requestsToday,
+          dailyRequestCap: requestCap,
+          estimatedNeuronsToday: stored.estimatedNeuronsToday,
+          dailyNeuronBudget: neuronBudget,
+          isEstimated: stored.isEstimated,
+          globalEnforced: true,
+          trackingMode: "kv-shared",
+        };
+      }
+      return {
+        utcDay: today,
+        resetAtUtc,
+        requestsToday: 0,
+        dailyRequestCap: requestCap,
+        estimatedNeuronsToday: 0,
+        dailyNeuronBudget: neuronBudget,
+        isEstimated: false,
+        globalEnforced: true,
+        trackingMode: "kv-shared",
+      };
+    } catch {
+      // Fall back to isolate memory if KV is transiently unreadable
+    }
+  }
+
   return {
     utcDay: today,
+    resetAtUtc,
     requestsToday: dailyRequestCount,
-    dailyRequestCap: cap,
+    dailyRequestCap: requestCap,
+    estimatedNeuronsToday: dailyEstimatedNeurons,
+    dailyNeuronBudget: neuronBudget,
+    isEstimated: dailyUsageHasEstimate || dailyRequestCount === 0,
+    globalEnforced: false,
+    trackingMode: "isolate-memory-fallback",
+  };
+}
+
+async function recordUsage(
+  env: ProviderEnv,
+  neuronsDelta: number,
+  isExact: boolean,
+  now: Date = new Date()
+): Promise<DailyUsageSnapshot> {
+  const today = getUtcDayKey(now);
+  const resetAtUtc = getNextUtcResetIso(now);
+  const requestCap = clampInt(env.DAILY_FREE_REQUEST_CAP, 180, 1, 5000);
+  const neuronBudget = clampInt(env.DAILY_FREE_NEURON_BUDGET, 9000, 100, 10000);
+
+  resetMemoryIfNewUtcDay(today);
+  dailyRequestCount += 1;
+  dailyEstimatedNeurons += neuronsDelta;
+  if (!isExact) {
+    dailyUsageHasEstimate = true;
+  }
+
+  if (env.USAGE_KV) {
+    try {
+      const current = (await env.USAGE_KV.get(`usage:${today}`, "json")) as KvDailyRecord | null;
+      const baseRequests = current && current.utcDay === today ? current.requestsToday : 0;
+      const baseNeurons = current && current.utcDay === today ? current.estimatedNeuronsToday : 0;
+      const baseEstimated = current && current.utcDay === today ? current.isEstimated : false;
+
+      const updated: KvDailyRecord = {
+        utcDay: today,
+        requestsToday: baseRequests + 1,
+        estimatedNeuronsToday: baseNeurons + neuronsDelta,
+        isEstimated: baseEstimated || !isExact,
+      };
+      await env.USAGE_KV.put(`usage:${today}`, JSON.stringify(updated), {
+        expirationTtl: 172_800,
+      });
+
+      return {
+        utcDay: today,
+        resetAtUtc,
+        requestsToday: updated.requestsToday,
+        dailyRequestCap: requestCap,
+        estimatedNeuronsToday: updated.estimatedNeuronsToday,
+        dailyNeuronBudget: neuronBudget,
+        isEstimated: updated.isEstimated,
+        globalEnforced: true,
+        trackingMode: "kv-shared",
+      };
+    } catch {
+      // Fallback below
+    }
+  }
+
+  return {
+    utcDay: today,
+    resetAtUtc,
+    requestsToday: dailyRequestCount,
+    dailyRequestCap: requestCap,
+    estimatedNeuronsToday: dailyEstimatedNeurons,
+    dailyNeuronBudget: neuronBudget,
+    isEstimated: dailyUsageHasEstimate,
+    globalEnforced: false,
+    trackingMode: "isolate-memory-fallback",
   };
 }
 
@@ -94,8 +236,9 @@ export async function analyzeChartWithWorkersAi(
   imageBase64: string,
   mimeType: string,
   capturedAt: string,
-  clientFrameHash?: string
-): Promise<ChartAnalysisResponse> {
+  clientFrameHash?: string,
+  now: Date = new Date()
+): Promise<ChartAnalysisWithUsage> {
   if (!env.AI) {
     throw new ProviderError(
       "Cloudflare Workers AI binding [ai] is not configured in wrangler.toml.",
@@ -106,12 +249,18 @@ export async function analyzeChartWithWorkersAi(
   }
 
   const dedupKey = clientFrameHash || (await sha256Hex(imageBase64));
-  const dedupTtlMs = clampInt(env.DEDUP_TTL_MS, 4_000, 0, 15_000);
+  const dedupTtlMs = clampInt(env.DEDUP_TTL_MS, 15_000, 0, 60_000);
 
   if (dedupTtlMs > 0) {
     const cached = recentResultsByHash.get(dedupKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return { ...cached.result, timestamp: capturedAt };
+    if (cached && cached.expiresAt > now.getTime()) {
+      const usage = await getDailyUsageSnapshot(env, now);
+      return {
+        ...cached.result,
+        timestamp: capturedAt,
+        usage,
+        deduplicated: true,
+      };
     }
     if (cached) {
       recentResultsByHash.delete(dedupKey);
@@ -123,30 +272,39 @@ export async function analyzeChartWithWorkersAi(
     return existingInFlight;
   }
 
-  const usage = getDailyUsageSnapshot(env.DAILY_FREE_REQUEST_CAP);
-  if (usage.requestsToday >= usage.dailyRequestCap) {
+  const usage = await getDailyUsageSnapshot(env, now);
+  if (
+    usage.estimatedNeuronsToday >= usage.dailyNeuronBudget ||
+    usage.requestsToday >= usage.dailyRequestCap
+  ) {
+    const modeLabel = usage.globalEnforced ? "shared" : "worker-instance";
     throw new ProviderError(
-      "Daily free Cloudflare Workers AI request cap reached (10,000 Neurons/day limit protection). Analysis paused until 00:00 UTC reset.",
+      `Daily free Cloudflare AI budget reached (${usage.estimatedNeuronsToday}/${usage.dailyNeuronBudget} ${usage.isEstimated ? "est. " : ""}Neurons, ${modeLabel} tracking). Resets at 00:00 UTC.`,
       429,
       false,
-      true
+      true,
+      usage
     );
   }
 
   const executionPromise = runWorkersAiInference(env, imageBase64, mimeType, capturedAt).then(
-    (result) => {
-      dailyRequestCount += 1;
+    async ({ analysis, neuronsUsed, isExactUsage }) => {
+      const updatedUsage = await recordUsage(env, neuronsUsed, isExactUsage, now);
       if (dedupTtlMs > 0) {
         if (recentResultsByHash.size > 64) {
           const oldestKey = recentResultsByHash.keys().next().value;
           if (oldestKey) recentResultsByHash.delete(oldestKey);
         }
         recentResultsByHash.set(dedupKey, {
-          expiresAt: Date.now() + dedupTtlMs,
-          result,
+          expiresAt: now.getTime() + dedupTtlMs,
+          result: analysis,
         });
       }
-      return result;
+      return {
+        ...analysis,
+        usage: updatedUsage,
+        deduplicated: false,
+      };
     }
   );
 
@@ -158,16 +316,28 @@ export async function analyzeChartWithWorkersAi(
   }
 }
 
+interface RawAiRunShape {
+  response?: string;
+  usage?: {
+    neurons?: number;
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
+}
+
 async function runWorkersAiInference(
   env: ProviderEnv,
   imageBase64: string,
   mimeType: string,
   capturedAt: string
-): Promise<ChartAnalysisResponse> {
+): Promise<{ analysis: ChartAnalysisResponse; neuronsUsed: number; isExactUsage: boolean }> {
   const ai = env.AI!;
   const modelId = env.AI_MODEL_ID?.trim() || DEFAULT_WORKERS_AI_VISION_MODEL;
   const timeoutMs = clampInt(env.REQUEST_TIMEOUT_MS, 20_000, 5_000, 28_000);
   const maxRetries = clampInt(env.MAX_PROVIDER_RETRIES, 1, 0, 2);
+  const maxTokens = clampInt(env.MAX_OUTPUT_TOKENS, 420, 200, 750);
+  const fallbackNeuronsPerCall = clampInt(env.ESTIMATED_NEURONS_PER_CALL, 250, 25, 2000);
 
   const dataUrl = `data:${mimeType};base64,${imageBase64}`;
   const startedAt = Date.now();
@@ -187,7 +357,7 @@ async function runWorkersAiInference(
               content: [
                 {
                   type: "text",
-                  text: `Analyze this trading chart screen captured at ${capturedAt}. Return strict JSON only.`,
+                  text: `Chart captured ${capturedAt}. JSON only.`,
                 },
                 {
                   type: "image_url",
@@ -196,12 +366,12 @@ async function runWorkersAiInference(
               ],
             },
           ],
-          max_tokens: 750,
+          max_tokens: maxTokens,
           temperature: 0.1,
           stream: false,
         } as BaseAiTextGeneration["inputs"]),
         remainingBudget
-      )) as { response?: string };
+      )) as RawAiRunShape;
 
       const rawText = typeof result?.response === "string" ? result.response.trim() : "";
       if (!rawText) {
@@ -216,7 +386,15 @@ async function runWorkersAiInference(
         throw new ProviderError("Workers AI returned non-JSON output.", 502, true, false);
       }
 
-      return sanitizeAnalysisResponse(parsed, capturedAt);
+      const exactNeurons = result?.usage?.neurons;
+      const hasExactNeurons = typeof exactNeurons === "number" && Number.isFinite(exactNeurons) && exactNeurons > 0;
+      const neuronsUsed = hasExactNeurons ? Math.ceil(exactNeurons) : fallbackNeuronsPerCall;
+
+      return {
+        analysis: sanitizeAnalysisResponse(parsed, capturedAt),
+        neuronsUsed,
+        isExactUsage: hasExactNeurons,
+      };
     } catch (err) {
       const mapped = classifyWorkersAiError(err);
       lastError = mapped;

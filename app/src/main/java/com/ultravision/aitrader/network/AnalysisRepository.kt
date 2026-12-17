@@ -5,6 +5,7 @@ import com.ultravision.aitrader.models.AnalysisRequestPayload
 import com.ultravision.aitrader.models.AnalysisResponseParser
 import com.ultravision.aitrader.models.AnalysisResult
 import com.ultravision.aitrader.models.ConnectionTestResult
+import com.ultravision.aitrader.settings.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.io.IOException
@@ -21,6 +22,12 @@ class AnalysisRepository(
         baseUrl: String,
         payload: AnalysisRequestPayload
     ): Result<AnalysisResult> {
+        if (!AppSettings.isValidWorkerUrl(baseUrl)) {
+            return Result.failure(
+                IOException("Cloudflare Worker URL is not configured. Open Settings and save your deployed HTTPS Worker URL.")
+            )
+        }
+
         var attempt = 0
         while (true) {
             try {
@@ -42,17 +49,18 @@ class AnalysisRepository(
                         return Result.failure(
                             QuotaExhaustedException(
                                 parsedError.message
-                                    ?: "Cloudflare Workers AI daily free quota (10,000 Neurons/day) exhausted. Paused until 00:00 UTC reset."
+                                    ?: "Cloudflare Workers AI daily free quota (10,000 Neurons/day) exhausted. Deferred until 00:00 UTC reset."
                             )
                         )
                     }
 
                     val msg = when (code) {
-                        401, 403 -> "Authentication rejected ($code). Check App Auth Token."
-                        413 -> "Screenshot upload exceeded backend size limit."
-                        429 -> parsedError.message ?: "Request throttled. Waiting for next interval."
-                        in 500..599 -> parsedError.message ?: "Backend server error ($code)."
-                        else -> parsedError.message ?: "HTTP $code from analysis backend."
+                        401, 403 -> "Worker rejected request ($code). Check optional App Auth Token in Settings."
+                        404 -> "Worker endpoint /api/analyze not found (404). Verify Worker URL."
+                        413 -> "Cropped screenshot exceeded Worker upload size limit."
+                        429 -> parsedError.message ?: "Worker rate limit reached. Waiting for cooldown."
+                        in 500..599 -> parsedError.message ?: "Cloudflare Worker error ($code)."
+                        else -> parsedError.message ?: "HTTP $code from analysis Worker."
                     }
                     return Result.failure(IOException(msg))
                 }
@@ -72,7 +80,7 @@ class AnalysisRepository(
                 }
                 return Result.failure(IOException("Request timed out waiting for Workers AI analysis."))
             } catch (io: IOException) {
-                return Result.failure(IOException("Network error: ${io.message ?: "Unable to reach backend"}", io))
+                return Result.failure(IOException("Network unavailable: ${io.message ?: "Unable to reach Worker"}", io))
             } catch (ex: Exception) {
                 return Result.failure(ex)
             }
@@ -80,6 +88,15 @@ class AnalysisRepository(
     }
 
     suspend fun testConnection(baseUrl: String): ConnectionTestResult {
+        if (!AppSettings.isValidWorkerUrl(baseUrl)) {
+            return ConnectionTestResult(
+                reachable = false,
+                statusCode = null,
+                message = "Enter a valid deployed Cloudflare Worker HTTPS URL first (e.g. https://ultra-ai-trader-worker.<subdomain>.workers.dev).",
+                latencyMs = 1L
+            )
+        }
+
         val started = System.currentTimeMillis()
         return try {
             val api = apiProvider(baseUrl)
@@ -99,7 +116,7 @@ class AnalysisRepository(
                 ConnectionTestResult(
                     reachable = false,
                     statusCode = code,
-                    message = "Backend responded with HTTP $code${if (body.isNotBlank()) ": $body" else ""}",
+                    message = "Worker responded with HTTP $code${if (body.isNotBlank()) ": $body" else ""}",
                     latencyMs = latency
                 )
             }
@@ -110,7 +127,7 @@ class AnalysisRepository(
             ConnectionTestResult(
                 reachable = false,
                 statusCode = null,
-                message = ex.message ?: "Failed to connect to backend",
+                message = ex.message ?: "Failed to connect to Worker",
                 latencyMs = latency
             )
         }
@@ -127,6 +144,7 @@ class AnalysisRepository(
             val inferred = msg?.let {
                 it.contains("quota", ignoreCase = true) ||
                     it.contains("neuron", ignoreCase = true) ||
+                    it.contains("budget", ignoreCase = true) ||
                     it.contains("00:00 UTC", ignoreCase = true)
             } ?: false
             ErrorDetails(msg, flag || inferred)
@@ -139,20 +157,26 @@ class AnalysisRepository(
             val obj = JsonParser.parseString(body).asJsonObject
             val model = obj.get("model")?.asString ?: ""
             val providerOk = obj.get("providerConfigured")?.asBoolean ?: false
-            val authOk = obj.get("authConfigured")?.asBoolean ?: false
+            val authRequired = obj.get("authRequired")?.asBoolean ?: false
             val dailyObj = obj.getAsJsonObject("dailyUsage")
             val usageNote = if (dailyObj != null) {
-                val used = dailyObj.get("requestsToday")?.asInt ?: 0
-                val cap = dailyObj.get("dailyRequestCap")?.asInt ?: 180
-                " · $used/$cap today"
+                val neurons = dailyObj.get("estimatedNeuronsToday")?.asInt ?: 0
+                val budget = dailyObj.get("dailyNeuronBudget")?.asInt ?: 9000
+                val reqs = dailyObj.get("requestsToday")?.asInt ?: 0
+                val isEst = dailyObj.get("isEstimated")?.asBoolean ?: true
+                val global = dailyObj.get("globalEnforced")?.asBoolean ?: false
+                val prefix = if (isEst) "est. " else ""
+                val scope = if (global) "shared KV" else "worker instance"
+                " · $prefix$neurons/$budget Neurons ($reqs reqs, $scope)"
             } else {
                 ""
             }
-            val warn = buildList {
-                if (!providerOk) add("[ai] binding missing")
-                if (!authOk) add("APP_AUTH_TOKEN missing")
-            }.joinToString(", ")
-            if (warn.isEmpty()) " · Workers AI ($model)$usageNote" else " · Workers AI ($model) — Setup needed: $warn"
+            val authNote = if (authRequired) " · Bearer auth enabled" else " · Open mode (no token required)"
+            if (!providerOk) {
+                " · Workers AI ($model) — Setup needed: [ai] binding missing"
+            } else {
+                " · Workers AI ($model)$authNote$usageNote"
+            }
         }.getOrDefault("")
     }
 }

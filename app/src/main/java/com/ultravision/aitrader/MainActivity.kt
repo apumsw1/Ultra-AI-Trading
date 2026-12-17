@@ -225,6 +225,12 @@ class MainActivity : ComponentActivity() {
                                 onUpdateInterval = { seconds ->
                                     scope.launch { appSettings.setAnalysisIntervalSeconds(seconds) }
                                 },
+                                onUpdateCloudCooldown = { seconds ->
+                                    scope.launch { appSettings.setCloudCooldownSeconds(seconds) }
+                                },
+                                onUpdatePeriodicCloudInterval = { seconds ->
+                                    scope.launch { appSettings.setPeriodicCloudIntervalSeconds(seconds) }
+                                },
                                 onSaveBackendUrl = { url ->
                                     scope.launch { appSettings.setBackendBaseUrl(url) }
                                 },
@@ -235,7 +241,9 @@ class MainActivity : ComponentActivity() {
                                     scope.launch {
                                         isTestingConnection = true
                                         val normalized = AppSettings.normalizeHttpsUrl(rawUrl)
-                                        appSettings.setBackendBaseUrl(normalized)
+                                        if (AppSettings.isValidWorkerUrl(normalized)) {
+                                            appSettings.setBackendBaseUrl(normalized)
+                                        }
                                         connectionTestResult = repository.testConnection(normalized)
                                         isTestingConnection = false
                                     }

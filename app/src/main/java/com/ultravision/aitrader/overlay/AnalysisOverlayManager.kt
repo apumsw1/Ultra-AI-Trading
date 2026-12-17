@@ -96,23 +96,30 @@ class AnalysisOverlayManager(
 
         connectionStatusText.text = when {
             state.isAnalyzingNow -> "ANALYZING..."
-            state.connectionState == ConnectionState.CONNECTED -> "CONNECTED"
-            state.connectionState == ConnectionState.READY -> "LIVE READY"
-            state.connectionState == ConnectionState.ERROR -> "ERROR"
-            else -> "DISCONNECTED"
+            state.cloudAiStatus == com.ultravision.aitrader.capture.CloudAiStatus.DAILY_LIMIT -> "DAILY LIMIT"
+            state.cloudAiStatus == com.ultravision.aitrader.capture.CloudAiStatus.COOLDOWN -> "COOLDOWN ${state.nextEligibleCloudCountdownSec}s"
+            state.cloudAiStatus == com.ultravision.aitrader.capture.CloudAiStatus.UNAVAILABLE -> "CLOUD OFFLINE"
+            state.connectionState == ConnectionState.CONNECTED -> "CLOUD READY"
+            state.localMonitoringActive -> "LOCAL ACTIVE"
+            else -> "STOPPED"
         }
         connectionStatusText.setTextColor(
             when {
                 state.isAnalyzingNow -> Color.parseColor("#FBBF24")
-                state.connectionState == ConnectionState.CONNECTED -> Color.parseColor("#4ADE80")
-                state.connectionState == ConnectionState.ERROR -> Color.parseColor("#F87171")
+                state.cloudAiStatus == com.ultravision.aitrader.capture.CloudAiStatus.COOLDOWN -> Color.parseColor("#FBBF24")
+                state.cloudAiStatus == com.ultravision.aitrader.capture.CloudAiStatus.DAILY_LIMIT ||
+                    state.cloudAiStatus == com.ultravision.aitrader.capture.CloudAiStatus.UNAVAILABLE -> Color.parseColor("#F87171")
+                state.connectionState == ConnectionState.CONNECTED || state.localMonitoringActive -> Color.parseColor("#4ADE80")
                 else -> Color.parseColor("#9CA3AF")
             }
         )
 
-        lastUpdatedHeaderText.text = "Updated: ${state.lastAnalysisTimestamp}"
+        val localStatus = if (state.localMonitoringActive) "ACTIVE" else "STOPPED"
+        val skipPart = state.lastSkipReason?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+        lastUpdatedHeaderText.text =
+            "Local: $localStatus | Cloud: ${state.lastCloudAnalysisTimestamp} | Next: ${state.nextEligibleCloudTimestamp}"
         footerMetaText.text =
-            "Last: ${state.lastAnalysisTimestamp}  |  Next: ${state.nextAnalysisCountdownSec}s"
+            "Usage: ${state.dailyUsageSummary}$skipPart"
 
         pauseResumeBtn.text = when (state.projectionState) {
             ProjectionLifecycle.PAUSED -> "Resume"

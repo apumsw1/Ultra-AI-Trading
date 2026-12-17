@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 enum class ProjectionLifecycle {
     IDLE,
@@ -24,15 +27,30 @@ enum class ConnectionState {
     ERROR
 }
 
+enum class CloudAiStatus(val label: String) {
+    READY("READY"),
+    COOLDOWN("COOLDOWN"),
+    DAILY_LIMIT("DAILY LIMIT"),
+    UNAVAILABLE("UNAVAILABLE")
+}
+
 data class CaptureUiState(
     val projectionState: ProjectionLifecycle = ProjectionLifecycle.IDLE,
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
+    val localMonitoringActive: Boolean = false,
+    val cloudAiStatus: CloudAiStatus = CloudAiStatus.READY,
     val overlayActive: Boolean = false,
     val analysisPanelExpanded: Boolean = false,
     val isAnalyzingNow: Boolean = false,
     val intervalSeconds: Int = AppSettingsData.DEFAULT_INTERVAL_SECONDS,
+    val cloudCooldownSeconds: Int = AppSettingsData.DEFAULT_CLOUD_COOLDOWN_SECONDS,
     val nextAnalysisCountdownSec: Int = AppSettingsData.DEFAULT_INTERVAL_SECONDS,
+    val nextEligibleCloudCountdownSec: Int = 0,
     val lastAnalysisTimestamp: String = "Never",
+    val lastCloudAnalysisTimestamp: String = "Never",
+    val nextEligibleCloudTimestamp: String = "Ready now",
+    val dailyUsageSummary: String = "Est. 0 / 9,000 Neurons today (local est.)",
+    val lastSkipReason: String? = null,
     val statusBanner: String = "Idle — Screen capture inactive",
     val lastError: String? = null,
     val latestAnalysis: AnalysisResult? = null
@@ -42,10 +60,13 @@ object CaptureSessionState {
     private val _uiState = MutableStateFlow(CaptureUiState())
     val uiState: StateFlow<CaptureUiState> = _uiState.asStateFlow()
 
+    private var nextEligibleCloudEpochMs: Long = 0L
+
     fun setAwaitingPermission() {
         _uiState.update {
             it.copy(
                 projectionState = ProjectionLifecycle.AWAITING_PERMISSION,
+                localMonitoringActive = false,
                 statusBanner = "Waiting for system screen-sharing consent...",
                 lastError = null
             )
@@ -56,10 +77,11 @@ object CaptureSessionState {
         _uiState.update {
             it.copy(
                 projectionState = ProjectionLifecycle.ACTIVE,
+                localMonitoringActive = true,
                 connectionState = ConnectionState.READY,
                 intervalSeconds = intervalSeconds,
                 nextAnalysisCountdownSec = intervalSeconds,
-                statusBanner = "Live capture active (${intervalSeconds}s interval)",
+                statusBanner = "Local monitoring active (${intervalSeconds}s) — Smart Cloud AI ready",
                 lastError = null
             )
         }
@@ -69,6 +91,7 @@ object CaptureSessionState {
         _uiState.update {
             it.copy(
                 projectionState = ProjectionLifecycle.PAUSED,
+                localMonitoringActive = false,
                 isAnalyzingNow = false,
                 statusBanner = "Analysis paused by user"
             )
@@ -79,9 +102,10 @@ object CaptureSessionState {
         _uiState.update {
             it.copy(
                 projectionState = ProjectionLifecycle.ACTIVE,
+                localMonitoringActive = true,
                 intervalSeconds = intervalSeconds,
                 nextAnalysisCountdownSec = intervalSeconds,
-                statusBanner = "Analysis resumed (${intervalSeconds}s interval)",
+                statusBanner = "Local monitoring resumed (${intervalSeconds}s interval)",
                 lastError = null
             )
         }
@@ -91,6 +115,7 @@ object CaptureSessionState {
         _uiState.update {
             it.copy(
                 projectionState = ProjectionLifecycle.REVOKED,
+                localMonitoringActive = false,
                 isAnalyzingNow = false,
                 connectionState = ConnectionState.DISCONNECTED,
                 statusBanner = reason
@@ -99,11 +124,17 @@ object CaptureSessionState {
     }
 
     fun setIdle() {
+        nextEligibleCloudEpochMs = 0L
         _uiState.update {
             it.copy(
                 projectionState = ProjectionLifecycle.IDLE,
+                localMonitoringActive = false,
                 isAnalyzingNow = false,
                 connectionState = ConnectionState.DISCONNECTED,
+                cloudAiStatus = CloudAiStatus.READY,
+                nextEligibleCloudCountdownSec = 0,
+                nextEligibleCloudTimestamp = "Ready now",
+                lastSkipReason = null,
                 statusBanner = "Idle — Screen capture stopped",
                 lastError = null
             )
@@ -114,6 +145,7 @@ object CaptureSessionState {
         _uiState.update {
             it.copy(
                 projectionState = ProjectionLifecycle.ERROR,
+                localMonitoringActive = false,
                 isAnalyzingNow = false,
                 connectionState = ConnectionState.DISCONNECTED,
                 statusBanner = message,
@@ -127,26 +159,79 @@ object CaptureSessionState {
             it.copy(
                 isAnalyzingNow = analyzing,
                 connectionState = if (analyzing) ConnectionState.ANALYZING else it.connectionState,
-                statusBanner = if (analyzing) "Analyzing visible screen chart..." else it.statusBanner
+                statusBanner = if (analyzing) "Checking screen & chart state..." else it.statusBanner
             )
         }
     }
 
     fun updateCountdown(secondsRemaining: Int) {
-        _uiState.update { it.copy(nextAnalysisCountdownSec = secondsRemaining.coerceAtLeast(0)) }
+        val now = System.currentTimeMillis()
+        val eligibleSec = if (nextEligibleCloudEpochMs > now) {
+            ((nextEligibleCloudEpochMs - now + 999L) / 1000L).toInt().coerceAtLeast(0)
+        } else {
+            0
+        }
+        _uiState.update { state ->
+            val updatedCloudStatus = if (
+                state.cloudAiStatus == CloudAiStatus.COOLDOWN && eligibleSec == 0
+            ) {
+                CloudAiStatus.READY
+            } else {
+                state.cloudAiStatus
+            }
+            state.copy(
+                nextAnalysisCountdownSec = secondsRemaining.coerceAtLeast(0),
+                nextEligibleCloudCountdownSec = eligibleSec,
+                cloudAiStatus = updatedCloudStatus,
+                nextEligibleCloudTimestamp = when {
+                    updatedCloudStatus == CloudAiStatus.DAILY_LIMIT -> "00:00 UTC reset"
+                    eligibleSec > 0 -> "${formatLocalClock(nextEligibleCloudEpochMs)} (${eligibleSec}s)"
+                    else -> "Ready now"
+                }
+            )
+        }
     }
 
-    fun updateInterval(intervalSeconds: Int) {
-        _uiState.update { it.copy(intervalSeconds = intervalSeconds) }
+    fun updateInterval(intervalSeconds: Int, cloudCooldownSeconds: Int = AppSettingsData.DEFAULT_CLOUD_COOLDOWN_SECONDS) {
+        _uiState.update {
+            it.copy(
+                intervalSeconds = intervalSeconds,
+                cloudCooldownSeconds = cloudCooldownSeconds
+            )
+        }
     }
 
-    fun onAnalysisSuccess(result: AnalysisResult) {
+    fun onAnalysisSuccess(
+        result: AnalysisResult,
+        usageSummary: String? = null,
+        nextEligibleEpochMs: Long? = null
+    ) {
+        nextEligibleCloudEpochMs = nextEligibleEpochMs ?: 0L
+        val now = System.currentTimeMillis()
+        val eligibleSec = if (nextEligibleCloudEpochMs > now) {
+            ((nextEligibleCloudEpochMs - now + 999L) / 1000L).toInt().coerceAtLeast(0)
+        } else {
+            0
+        }
+        val nextCloudStatus = if (eligibleSec > 0) CloudAiStatus.COOLDOWN else CloudAiStatus.READY
+        val formattedTime = formatResultClock(result.timestamp)
+
         _uiState.update {
             it.copy(
                 isAnalyzingNow = false,
                 connectionState = ConnectionState.CONNECTED,
+                cloudAiStatus = nextCloudStatus,
                 latestAnalysis = result,
                 lastAnalysisTimestamp = result.timestamp,
+                lastCloudAnalysisTimestamp = formattedTime,
+                nextEligibleCloudCountdownSec = eligibleSec,
+                nextEligibleCloudTimestamp = if (eligibleSec > 0) {
+                    "${formatLocalClock(nextEligibleCloudEpochMs)} (${eligibleSec}s)"
+                } else {
+                    "Ready now"
+                },
+                dailyUsageSummary = usageSummary ?: it.dailyUsageSummary,
+                lastSkipReason = null,
                 lastError = null,
                 statusBanner = if (result.insufficientInformation) {
                     "Insufficient visual information."
@@ -157,34 +242,92 @@ object CaptureSessionState {
         }
     }
 
-    fun onAnalysisSkipped(reason: String) {
-        _uiState.update {
-            it.copy(
+    fun onAnalysisSkipped(
+        reason: String,
+        cloudStatus: CloudAiStatus = CloudAiStatus.READY,
+        nextEligibleEpochMs: Long? = null,
+        usageSummary: String? = null
+    ) {
+        nextEligibleCloudEpochMs = nextEligibleEpochMs ?: 0L
+        val now = System.currentTimeMillis()
+        val eligibleSec = if (nextEligibleCloudEpochMs > now) {
+            ((nextEligibleCloudEpochMs - now + 999L) / 1000L).toInt().coerceAtLeast(0)
+        } else {
+            0
+        }
+        _uiState.update { state ->
+            state.copy(
                 isAnalyzingNow = false,
+                connectionState = if (state.latestAnalysis != null && cloudStatus != CloudAiStatus.UNAVAILABLE) {
+                    ConnectionState.CONNECTED
+                } else if (state.projectionState == ProjectionLifecycle.ACTIVE) {
+                    ConnectionState.READY
+                } else {
+                    state.connectionState
+                },
+                cloudAiStatus = cloudStatus,
+                nextEligibleCloudCountdownSec = eligibleSec,
+                nextEligibleCloudTimestamp = when {
+                    cloudStatus == CloudAiStatus.DAILY_LIMIT -> "00:00 UTC reset"
+                    eligibleSec > 0 -> "${formatLocalClock(nextEligibleCloudEpochMs)} (${eligibleSec}s)"
+                    else -> "Ready now"
+                },
+                dailyUsageSummary = usageSummary ?: state.dailyUsageSummary,
+                lastSkipReason = reason,
+                lastError = if (cloudStatus == CloudAiStatus.DAILY_LIMIT || cloudStatus == CloudAiStatus.UNAVAILABLE) {
+                    reason
+                } else {
+                    null
+                },
                 statusBanner = reason
             )
         }
     }
 
-    fun onAnalysisFailure(errorMessage: String) {
+    fun onAnalysisFailure(
+        errorMessage: String,
+        nextEligibleEpochMs: Long? = null,
+        usageSummary: String? = null
+    ) {
+        nextEligibleCloudEpochMs = nextEligibleEpochMs ?: 0L
+        val now = System.currentTimeMillis()
+        val eligibleSec = if (nextEligibleCloudEpochMs > now) {
+            ((nextEligibleCloudEpochMs - now + 999L) / 1000L).toInt().coerceAtLeast(0)
+        } else {
+            0
+        }
         _uiState.update {
             it.copy(
                 isAnalyzingNow = false,
                 connectionState = ConnectionState.ERROR,
+                cloudAiStatus = CloudAiStatus.UNAVAILABLE,
+                nextEligibleCloudCountdownSec = eligibleSec,
+                nextEligibleCloudTimestamp = if (eligibleSec > 0) {
+                    "${formatLocalClock(nextEligibleCloudEpochMs)} (${eligibleSec}s)"
+                } else {
+                    "Retry on next trigger"
+                },
+                dailyUsageSummary = usageSummary ?: it.dailyUsageSummary,
+                lastSkipReason = errorMessage,
                 lastError = errorMessage,
-                statusBanner = "Analysis error: $errorMessage"
+                statusBanner = "Cloud AI unavailable — local 5s monitoring active ($errorMessage)"
             )
         }
     }
 
-    fun onQuotaExhausted(message: String) {
+    fun onQuotaExhausted(message: String, usageSummary: String? = null) {
+        nextEligibleCloudEpochMs = 0L
         _uiState.update {
             it.copy(
-                projectionState = ProjectionLifecycle.PAUSED,
                 isAnalyzingNow = false,
                 connectionState = ConnectionState.ERROR,
+                cloudAiStatus = CloudAiStatus.DAILY_LIMIT,
+                nextEligibleCloudCountdownSec = 0,
+                nextEligibleCloudTimestamp = "00:00 UTC reset",
+                dailyUsageSummary = usageSummary ?: it.dailyUsageSummary,
+                lastSkipReason = message,
                 lastError = message,
-                statusBanner = "Free quota exhausted — analysis paused until 00:00 UTC reset"
+                statusBanner = "Daily AI limit reached — local 5s monitoring continues (resets 00:00 UTC)"
             )
         }
     }
@@ -206,8 +349,24 @@ object CaptureSessionState {
         _uiState.update {
             it.copy(
                 latestAnalysis = null,
-                lastAnalysisTimestamp = "Never"
+                lastAnalysisTimestamp = "Never",
+                lastCloudAnalysisTimestamp = "Never",
+                lastSkipReason = null
             )
         }
     }
+
+    private fun formatLocalClock(epochMs: Long): String {
+        return runCatching {
+            TIME_FORMATTER.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
+        }.getOrDefault("Soon")
+    }
+
+    private fun formatResultClock(isoOrRaw: String): String {
+        return runCatching {
+            TIME_FORMATTER.format(Instant.parse(isoOrRaw).atZone(ZoneId.systemDefault()))
+        }.getOrDefault(isoOrRaw)
+    }
+
+    private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 }

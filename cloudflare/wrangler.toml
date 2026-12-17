@@ -6,6 +6,16 @@ compatibility_date = "2024-11-01"
 [ai]
 binding = "AI"
 
+# Optional shared daily budget store across Worker isolates.
+# IMPORTANT: Without a KV namespace bound as USAGE_KV, daily counters live in isolate
+# memory and are NOT globally synchronized across Cloudflare edge PoPs.
+# To enable shared 00:00 UTC daily tracking across isolates, create a KV namespace in
+# Cloudflare Dashboard (Workers & Pages -> KV) and uncomment below:
+#
+# [[kv_namespaces]]
+# binding = "USAGE_KV"
+# id = "<your-kv-namespace-id>"
+
 [vars]
 # Verified free-tier vision-capable Cloudflare Workers AI model ID
 # Supported image-input models:
@@ -13,13 +23,18 @@ binding = "AI"
 #   "@cf/meta/llama-4-scout-17b-16e-instruct" (optional alternative)
 AI_MODEL_ID = "@cf/meta/llama-3.2-11b-vision-instruct"
 
-# Free-tier throttling, deduplication & safety caps (never auto-upgrades billing)
+# Free-tier throttling, conservative Neuron budget & token caps (never auto-upgrades billing)
 RATE_LIMIT_MAX_PER_MINUTE = "12"
 DAILY_FREE_REQUEST_CAP = "180"
-MAX_IMAGE_BYTES = "480000"
+DAILY_FREE_NEURON_BUDGET = "9000"
+ESTIMATED_NEURONS_PER_CALL = "250"
+MAX_OUTPUT_TOKENS = "420"
+DEFAULT_CLOUD_COOLDOWN_SEC = "30"
+MAX_IMAGE_BYTES = "360000"
 REQUEST_TIMEOUT_MS = "20000"
 MAX_PROVIDER_RETRIES = "1"
-DEDUP_TTL_MS = "4000"
+DEDUP_TTL_MS = "15000"
 
-# Store ONLY the application auth secret via Wrangler:
+# APP_AUTH_TOKEN is OPTIONAL. If omitted, requests are allowed without Bearer auth.
+# To restrict access to your own app builds, optionally set:
 #   npx wrangler secret put APP_AUTH_TOKEN
