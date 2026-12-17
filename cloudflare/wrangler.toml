@@ -11,8 +11,8 @@ binding = "AI"
 # so pre-existing tables/data (e.g., ULTRA LOADER) are never modified.
 [[d1_databases]]
 binding = "USAGE_DB"
-database_name = "ultra-ai-trading-usage"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_name = "ultra-loader-db"
+database_id = "5e266d3f-850d-4f1f-9033-e9281dd5b399"
 migrations_dir = "migrations"
 migrations_table = "ultra_ai_trader_d1_migrations"
 
