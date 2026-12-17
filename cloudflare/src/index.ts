@@ -68,11 +68,12 @@ export default {
       return jsonResponse(
         {
           ok: true,
-          service: "ultra-ai-trader-worker",
+          service: "ultra-ai-trading",
           plan: "cloudflare-free",
           provider: "cloudflare-workers-ai",
           model: modelId,
           providerConfigured: Boolean(env.AI),
+          d1Configured: Boolean(env.USAGE_DB),
           authRequired,
           authConfigured: authRequired,
           dailyUsage: usage,

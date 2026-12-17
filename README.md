@@ -36,13 +36,12 @@ All automatic triggers respect a configurable minimum cloud cooldown (default **
 - **Free Tier Allocation:** **10,000 Neurons/day** (resets daily at **00:00 UTC**; never auto-upgrades billing)
 - **Authentication:** `APP_AUTH_TOKEN` is **optional** (if unset on the Worker, requests are accepted without a Bearer token; if set, Bearer verification is enforced).
 
-### Daily Budget & Shared Enforcement Reality (`wrangler.toml`)
-- `cloudflare/wrangler.toml` includes `[ai] binding = "AI"` and conservative defaults (`DAILY_FREE_NEURON_BUDGET = "9000"`, `ESTIMATED_NEURONS_PER_CALL = "250"`, `MAX_OUTPUT_TOKENS = "420"`, `DAILY_FREE_REQUEST_CAP = "180"`).
-- When `ai.run(...)` does not return exact per-request Neuron counts, the Worker records the conservative estimate (`250` Neurons/call) and labels usage with `isEstimated: true` (never claiming estimates are exact).
-- **Important Global Enforcement Note:** Without a shared storage binding (`USAGE_KV`), Worker memory counters are **per-isolate** and are **not** globally synchronized across Cloudflare edge PoPs (`globalEnforced: false`). To enforce a shared daily budget across all users/PoPs:
-  1. In **Cloudflare Dashboard → Workers & Pages → KV**, create a free KV namespace (e.g. `ULTRA_AI_USAGE`).
-  2. Uncomment `[[kv_namespaces]]` (`binding = "USAGE_KV"`, `id = "<your-kv-namespace-id>"`) in `cloudflare/wrangler.toml`.
-  3. Redeploy with `npm run deploy`.
+### Daily Budget & Global Atomic Enforcement (`USAGE_DB` D1 Binding)
+- `cloudflare/wrangler.toml` (`name = "ultra-ai-trading"`) configures `[ai] binding = "AI"` and `[[d1_databases]]` (`binding = "USAGE_DB"`), keeping daily limits at **`9000` estimated Neurons** (`DAILY_FREE_NEURON_BUDGET = "9000"`) and **`180` requests** (`DAILY_FREE_REQUEST_CAP = "180"`).
+- When `ai.run(...)` returns exact per-request Neuron counts, the Worker reconciles them; otherwise it records the conservative estimate (`250` Neurons/call) and marks `isEstimated: true`.
+- **Atomic Enforcement & ULTRA LOADER Isolation:**
+  - Before calling Workers AI, `usage-tracker.ts` executes an atomic `INSERT ... ON CONFLICT DO NOTHING` + `UPDATE ... WHERE requests_today < 180 AND (estimated_neurons_today + 250) <= 9000 RETURNING` batch in `USAGE_DB`.
+  - Uses an isolated table (`ultra_ai_trader_daily_usage`) and isolated migration tracking table (`ultra_ai_trader_d1_migrations`), never modifying any pre-existing tables or data (such as ULTRA LOADER tables).
 
 ---
 
@@ -61,7 +60,7 @@ All automatic triggers respect a configurable minimum cloud cooldown (default **
   - `security/` & `settings/` — `SecureConfigStore.kt`, `AppSettings.kt`
   - `ui/` — Red 3D Jetpack Compose `DashboardScreen`, `AnalysisDetailScreen` (compact Smart AI Pipeline Status card), `SettingsScreen`
 - `app/src/test/java/com/ultravision/aitrader/` — Unit tests for JSON parsing, 5s scheduler, duplicate/noise suppression, 30s cooldown, daily budget + `00:00 UTC` reset, offline local monitoring, and URL validation
-- `cloudflare/` — Cloudflare Worker (`POST /api/analyze`, `GET /api/health`) and `tests/worker.test.ts`
+- `cloudflare/` — Cloudflare Worker (`POST /api/analyze`, `GET /api/health`), `migrations/0001_create_ultra_ai_trader_daily_usage.sql`, and `tests/worker.test.ts`
 - `.github/workflows/android-build.yml` — Automated Cloudflare TypeScript/test checks + JDK 17 + Android SDK 35 + Gradle 8.11.1 unit tests + `assembleDebug` APK artifact
 
 ---
@@ -79,20 +78,28 @@ All automatic triggers respect a configurable minimum cloud cooldown (default **
    ```bash
    npx wrangler login
    ```
-3. **Accept the Meta Llama 3.2 Vision license once on your Cloudflare account:**
+3. **Create (or select) your D1 database and update `database_id` in `cloudflare/wrangler.toml`:**
+   ```bash
+   npx wrangler d1 create ultra-ai-trading-usage
+   ```
+   Copy the returned `database_id` into `[[d1_databases]]` (`binding = "USAGE_DB"`) in `cloudflare/wrangler.toml`. *(If reusing an existing D1 database such as ULTRA LOADER, put its `database_name` and `database_id` there—the migration only creates `ultra_ai_trader_daily_usage` and tracks migrations in `ultra_ai_trader_d1_migrations` without touching existing tables.)*
+4. **Apply the D1 migration:**
+   ```bash
+   npx wrangler d1 migrations apply ultra-ai-trading-usage --remote
+   ```
+5. **Accept the Meta Llama 3.2 Vision license once on your Cloudflare account:**
    ```bash
    curl "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/run/@cf/meta/llama-3.2-11b-vision-instruct" \
      -X POST \
      -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
      -d '{"prompt": "agree"}'
    ```
-4. **(Optional) Configure shared KV daily budget:** Create a KV namespace in Cloudflare Dashboard and uncomment `[[kv_namespaces]]` (`binding = "USAGE_KV"`) in `cloudflare/wrangler.toml`.
-5. **(Optional) Set `APP_AUTH_TOKEN`:** Leave unset for open mode, or run `npx wrangler secret put APP_AUTH_TOKEN`.
-6. **Deploy on the Free plan:**
+6. **(Optional) Set `APP_AUTH_TOKEN`:** Leave unset for open mode, or run `npx wrangler secret put APP_AUTH_TOKEN`.
+7. **Deploy on the Free plan:**
    ```bash
    npm run deploy
    ```
-7. **Connect the Android app:**
+8. **Connect the Android app:**
    - Open **Settings → Cloudflare Workers AI Backend (Free Tier)**.
-   - Enter your deployed `https://ultra-ai-trader-worker.<subdomain>.workers.dev` URL (and optional `APP_AUTH_TOKEN` if set on the Worker).
+   - Enter your deployed `https://ultra-ai-trading.<subdomain>.workers.dev` URL (and optional `APP_AUTH_TOKEN` if set on the Worker).
    - Tap **Save Config**, then **Test AI Connection**.

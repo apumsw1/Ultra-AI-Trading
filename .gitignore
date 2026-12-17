@@ -7,6 +7,8 @@ local.properties
 *.ap_
 node_modules/
 cloudflare/node_modules/
+.wrangler/
+cloudflare/.wrangler/
 dist/
 .env
 .DS_Store

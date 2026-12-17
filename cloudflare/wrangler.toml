@@ -1,4 +1,4 @@
-name = "ultra-ai-trader-worker"
+name = "ultra-ai-trading"
 main = "src/index.ts"
 compatibility_date = "2024-11-01"
 
@@ -6,21 +6,18 @@ compatibility_date = "2024-11-01"
 [ai]
 binding = "AI"
 
-# Optional shared daily budget store across Worker isolates.
-# IMPORTANT: Without a KV namespace bound as USAGE_KV, daily counters live in isolate
-# memory and are NOT globally synchronized across Cloudflare edge PoPs.
-# To enable shared 00:00 UTC daily tracking across isolates, create a KV namespace in
-# Cloudflare Dashboard (Workers & Pages -> KV) and uncomment below:
-#
-# [[kv_namespaces]]
-# binding = "USAGE_KV"
-# id = "<your-kv-namespace-id>"
+# Cloudflare D1 binding for global daily usage tracking and atomic quota enforcement.
+# Uses isolated table `ultra_ai_trader_daily_usage` and custom `migrations_table`
+# so pre-existing tables/data (e.g., ULTRA LOADER) are never modified.
+[[d1_databases]]
+binding = "USAGE_DB"
+database_name = "ultra-ai-trading-usage"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+migrations_table = "ultra_ai_trader_d1_migrations"
 
 [vars]
 # Verified free-tier vision-capable Cloudflare Workers AI model ID
-# Supported image-input models:
-#   "@cf/meta/llama-3.2-11b-vision-instruct" (default)
-#   "@cf/meta/llama-4-scout-17b-16e-instruct" (optional alternative)
 AI_MODEL_ID = "@cf/meta/llama-3.2-11b-vision-instruct"
 
 # Free-tier throttling, conservative Neuron budget & token caps (never auto-upgrades billing)
