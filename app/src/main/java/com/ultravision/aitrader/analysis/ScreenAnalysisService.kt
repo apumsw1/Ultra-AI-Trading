@@ -47,9 +47,11 @@ class ScreenAnalysisService : Service() {
         createNotificationChannel()
         appSettings = AppSettings(this)
         secureStore = SecureConfigStore(this)
-        repository = AnalysisRepository { url ->
-            ApiClient.create(url) { secureStore.getAppAuthToken() }
-        }
+        repository = AnalysisRepository(
+            apiProvider = { url ->
+                ApiClient.create(url) { secureStore.getAppAuthToken() }
+            }
+        )
         chartDetector = ChartDetectionManager()
         captureManager = ScreenCaptureManager(this) {
             serviceScope.launch {

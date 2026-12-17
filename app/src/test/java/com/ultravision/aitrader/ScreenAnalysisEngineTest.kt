@@ -142,9 +142,11 @@ class ScreenAnalysisEngineTest {
 
         try {
             val baseUrl = server.url("/").toString()
-            val repo = AnalysisRepository {
-                ApiClient.create(baseUrl) { "test-token" }
-            }
+            val repo = AnalysisRepository(
+                apiProvider = {
+                    ApiClient.create(baseUrl) { "test-token" }
+                }
+            )
             // ApiClient forces https for production; verify error path cleanly handles network/SSL or HTTP failures
             val result = repo.submitFrameForAnalysis(
                 baseUrl,
