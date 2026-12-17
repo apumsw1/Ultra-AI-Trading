@@ -1,6 +1,7 @@
 package com.ultravision.aitrader.capture
 
 import com.ultravision.aitrader.models.AnalysisResult
+import com.ultravision.aitrader.models.ConnectionTestResult
 import com.ultravision.aitrader.settings.AppSettingsData
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,10 +29,10 @@ enum class ConnectionState {
 }
 
 enum class CloudAiStatus(val label: String) {
-    READY("READY"),
+    READY("ONLINE"),
     COOLDOWN("COOLDOWN"),
     DAILY_LIMIT("DAILY LIMIT"),
-    UNAVAILABLE("UNAVAILABLE")
+    UNAVAILABLE("CLOUD OFFLINE")
 }
 
 data class CaptureUiState(
@@ -49,9 +50,9 @@ data class CaptureUiState(
     val lastAnalysisTimestamp: String = "Never",
     val lastCloudAnalysisTimestamp: String = "Never",
     val nextEligibleCloudTimestamp: String = "Ready now",
-    val dailyUsageSummary: String = "Est. 0 / 9,000 Neurons today (local est.)",
+    val dailyUsageSummary: String = "Est. 0 / 9,000 Neurons today (global D1)",
     val lastSkipReason: String? = null,
-    val statusBanner: String = "Idle — Screen capture inactive",
+    val statusBanner: String = "Checking Cloudflare AI health...",
     val lastError: String? = null,
     val latestAnalysis: AnalysisResult? = null
 )
@@ -61,6 +62,38 @@ object CaptureSessionState {
     val uiState: StateFlow<CaptureUiState> = _uiState.asStateFlow()
 
     private var nextEligibleCloudEpochMs: Long = 0L
+
+    fun onHealthCheckResult(result: ConnectionTestResult) {
+        _uiState.update { state ->
+            if (result.reachable) {
+                val nextCloud = if (result.dailyLimitReached) {
+                    CloudAiStatus.DAILY_LIMIT
+                } else if (state.cloudAiStatus == CloudAiStatus.COOLDOWN && state.nextEligibleCloudCountdownSec > 0) {
+                    CloudAiStatus.COOLDOWN
+                } else {
+                    CloudAiStatus.READY
+                }
+                state.copy(
+                    connectionState = if (state.isAnalyzingNow) ConnectionState.ANALYZING else ConnectionState.CONNECTED,
+                    cloudAiStatus = nextCloud,
+                    dailyUsageSummary = result.usageSummary ?: state.dailyUsageSummary,
+                    lastError = null,
+                    statusBanner = if (state.projectionState == ProjectionLifecycle.IDLE) {
+                        "Cloud AI ONLINE · Ready for screen capture"
+                    } else {
+                        state.statusBanner
+                    }
+                )
+            } else {
+                state.copy(
+                    connectionState = ConnectionState.ERROR,
+                    cloudAiStatus = CloudAiStatus.UNAVAILABLE,
+                    lastError = result.message,
+                    statusBanner = "Cloud AI unavailable (${result.message})"
+                )
+            }
+        }
+    }
 
     fun setAwaitingPermission() {
         _uiState.update {
@@ -280,6 +313,24 @@ object CaptureSessionState {
                     null
                 },
                 statusBanner = reason
+            )
+        }
+    }
+
+    /**
+     * HTTP 400/413/415 validation error from /api/analyze proves Cloud AI IS ONLINE;
+     * keeps CloudAiStatus.READY and updates skip/status without marking Cloud Offline.
+     */
+    fun onValidationWarning(message: String, usageSummary: String? = null) {
+        _uiState.update { state ->
+            state.copy(
+                isAnalyzingNow = false,
+                connectionState = ConnectionState.CONNECTED,
+                cloudAiStatus = CloudAiStatus.READY,
+                dailyUsageSummary = usageSummary ?: state.dailyUsageSummary,
+                lastSkipReason = message,
+                lastError = null,
+                statusBanner = "Cloud AI Online — $message"
             )
         }
     }

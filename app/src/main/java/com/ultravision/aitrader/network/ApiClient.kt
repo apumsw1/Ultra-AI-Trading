@@ -1,5 +1,6 @@
 package com.ultravision.aitrader.network
 
+import com.ultravision.aitrader.settings.AppSettingsData
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
@@ -7,6 +8,16 @@ import retrofit2.converter.gson.GsonConverterFactory
 import java.util.concurrent.TimeUnit
 
 object ApiClient {
+
+    private val sharedBaseClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     fun create(
         baseUrl: String,
@@ -25,11 +36,7 @@ object ApiClient {
             chain.proceed(builder.build())
         }
 
-        val okHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(30, TimeUnit.SECONDS)
+        val okHttpClient = sharedBaseClient.newBuilder()
             .addInterceptor(authInterceptor)
             .build()
 
@@ -44,9 +51,9 @@ object ApiClient {
     fun normalizeBaseUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim().trimEnd('/')
         val httpsUrl = when {
+            trimmed.isBlank() -> AppSettingsData.DEFAULT_BACKEND_URL
             trimmed.startsWith("https://") -> trimmed
             trimmed.startsWith("http://") -> "https://" + trimmed.removePrefix("http://")
-            trimmed.isBlank() -> "https://example.invalid"
             else -> "https://$trimmed"
         }
         return "$httpsUrl/"

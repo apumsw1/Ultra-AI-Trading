@@ -23,5 +23,7 @@ data class ConnectionTestResult(
     val reachable: Boolean,
     val statusCode: Int?,
     val message: String,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val usageSummary: String? = null,
+    val dailyLimitReached: Boolean = false
 )

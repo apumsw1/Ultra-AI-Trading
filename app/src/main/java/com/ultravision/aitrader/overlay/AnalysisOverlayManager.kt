@@ -99,9 +99,9 @@ class AnalysisOverlayManager(
             state.cloudAiStatus == com.ultravision.aitrader.capture.CloudAiStatus.DAILY_LIMIT -> "DAILY LIMIT"
             state.cloudAiStatus == com.ultravision.aitrader.capture.CloudAiStatus.COOLDOWN -> "COOLDOWN ${state.nextEligibleCloudCountdownSec}s"
             state.cloudAiStatus == com.ultravision.aitrader.capture.CloudAiStatus.UNAVAILABLE -> "CLOUD OFFLINE"
-            state.connectionState == ConnectionState.CONNECTED -> "CLOUD READY"
+            state.connectionState == ConnectionState.CONNECTED -> "CLOUD ONLINE"
             state.localMonitoringActive -> "LOCAL ACTIVE"
-            else -> "STOPPED"
+            else -> "READY"
         }
         connectionStatusText.setTextColor(
             when {

@@ -14,6 +14,8 @@ import com.ultravision.aitrader.models.TrendDirection
 import com.ultravision.aitrader.settings.AppSettings
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -290,9 +292,71 @@ class SmartOptimizationTest {
         assertNotNull(uiState.latestAnalysis)
         assertEquals("ETHUSDT", uiState.latestAnalysis?.asset)
 
-        // Invalid / placeholder Worker URL validation
+        // Invalid / placeholder / localhost Worker URL validation + production default verification
+        assertEquals(
+            "https://ultra-ai-trading.ultraloader.workers.dev",
+            com.ultravision.aitrader.settings.AppSettingsData.DEFAULT_BACKEND_URL
+        )
         assertFalse(AppSettings.isValidWorkerUrl(""))
+        assertFalse(AppSettings.isValidWorkerUrl("http://localhost:8787"))
+        assertFalse(AppSettings.isValidWorkerUrl("https://127.0.0.1:8787"))
         assertFalse(AppSettings.isValidWorkerUrl("https://ultra-ai-trader.your-subdomain.workers.dev"))
-        assertTrue(AppSettings.isValidWorkerUrl("https://ultra-ai-trader-worker.myteam.workers.dev"))
+        assertFalse(AppSettings.isValidWorkerUrl("https://ultra-ai-trader-worker.myteam.workers.dev"))
+        assertTrue(AppSettings.isValidWorkerUrl("https://ultra-ai-trading.ultraloader.workers.dev"))
+    }
+
+    @Test
+    fun `health check treats GET api health HTTP 200 ok true as ONLINE and HTTP 400 from analyze does not mark Cloud Offline`() = runTest {
+        val fakeApi = object : com.ultravision.aitrader.network.AnalysisApi {
+            override suspend fun analyzeChart(
+                payload: com.ultravision.aitrader.models.AnalysisRequestPayload
+            ): retrofit2.Response<okhttp3.ResponseBody> {
+                val errBody = """{"success":false,"error":"Missing 'imageBase64' payload."}"""
+                    .toResponseBody("application/json".toMediaType())
+                return retrofit2.Response.error(400, errBody)
+            }
+
+            override suspend fun checkHealth(): retrofit2.Response<okhttp3.ResponseBody> {
+                val okBody = """{"ok":true,"service":"ultra-ai-trading","model":"@cf/meta/llama-3.2-11b-vision-instruct","providerConfigured":true,"d1Configured":true,"authRequired":false,"dailyUsage":{"requestsToday":2,"dailyRequestCap":180,"estimatedNeuronsToday":500,"dailyNeuronBudget":9000,"isEstimated":true,"globalEnforced":true}}"""
+                    .toResponseBody("application/json".toMediaType())
+                return retrofit2.Response.success(okBody)
+            }
+        }
+
+        val repo = com.ultravision.aitrader.network.AnalysisRepository(apiProvider = { fakeApi })
+
+        // Verify GET /api/health -> ONLINE
+        val health = repo.testConnection(com.ultravision.aitrader.settings.AppSettingsData.DEFAULT_BACKEND_URL)
+        assertTrue(health.reachable)
+        assertEquals(200, health.statusCode)
+        assertTrue(health.message.startsWith("ONLINE"))
+
+        CaptureSessionState.onHealthCheckResult(health)
+        assertEquals(CloudAiStatus.READY, CaptureSessionState.uiState.value.cloudAiStatus)
+        assertEquals(com.ultravision.aitrader.capture.ConnectionState.CONNECTED, CaptureSessionState.uiState.value.connectionState)
+
+        // Verify HTTP 400 validation from POST /api/analyze does NOT mark Cloud Offline
+        val engine = ScreenAnalysisEngine(
+            captureFrame = {
+                PreparedScreenFrame(
+                    jpegBytes = byteArrayOf(1, 2, 3),
+                    width = 960,
+                    height = 1280,
+                    detection = sampleDetection("val-400", lumaBase = 0.45f)
+                )
+            },
+            submitAnalysis = { payload ->
+                repo.submitFrameForAnalysis(
+                    com.ultravision.aitrader.settings.AppSettingsData.DEFAULT_BACKEND_URL,
+                    payload
+                )
+            }
+        )
+
+        val outcome = engine.runCycle(forceManual = false)
+        assertTrue(outcome is AnalysisCycleOutcome.ValidationRejected)
+        CaptureSessionState.onValidationWarning((outcome as AnalysisCycleOutcome.ValidationRejected).message)
+        assertEquals(CloudAiStatus.READY, CaptureSessionState.uiState.value.cloudAiStatus)
+        assertEquals(com.ultravision.aitrader.capture.ConnectionState.CONNECTED, CaptureSessionState.uiState.value.connectionState)
     }
 }

@@ -24,6 +24,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -101,6 +102,12 @@ class MainActivity : ComponentActivity() {
                 var selectedTab by remember { mutableIntStateOf(0) }
                 var connectionTestResult by remember { mutableStateOf<ConnectionTestResult?>(null) }
                 var isTestingConnection by remember { mutableStateOf(false) }
+
+                LaunchedEffect(settings.backendBaseUrl) {
+                    val result = repository.testConnection(settings.backendBaseUrl)
+                    connectionTestResult = result
+                    CaptureSessionState.onHealthCheckResult(result)
+                }
 
                 Scaffold(
                     containerColor = UltraColors.DeepBlack,
@@ -244,7 +251,9 @@ class MainActivity : ComponentActivity() {
                                         if (AppSettings.isValidWorkerUrl(normalized)) {
                                             appSettings.setBackendBaseUrl(normalized)
                                         }
-                                        connectionTestResult = repository.testConnection(normalized)
+                                        val result = repository.testConnection(normalized)
+                                        connectionTestResult = result
+                                        CaptureSessionState.onHealthCheckResult(result)
                                         isTestingConnection = false
                                     }
                                 },

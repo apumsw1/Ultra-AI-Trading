@@ -45,8 +45,7 @@ data class AppSettingsData(
         const val MIN_CHANGE_THRESHOLD_PCT = 3
         const val MAX_CHANGE_THRESHOLD_PCT = 25
 
-        // Empty by default so unconfigured builds fail fast instead of hitting a placeholder URL.
-        const val DEFAULT_BACKEND_URL = ""
+        const val DEFAULT_BACKEND_URL = "https://ultra-ai-trading.ultraloader.workers.dev"
     }
 }
 
@@ -63,7 +62,11 @@ class AppSettings(context: Context) {
         val rawThreshold = prefs[KEY_CHANGE_THRESHOLD_PCT]
             ?: AppSettingsData.DEFAULT_CHANGE_THRESHOLD_PCT
         val storedUrl = prefs[KEY_BACKEND_URL]?.trim().orEmpty()
-        val sanitizedUrl = if (isValidWorkerUrl(storedUrl)) storedUrl else ""
+        val resolvedUrl = if (isValidWorkerUrl(storedUrl)) {
+            normalizeHttpsUrl(storedUrl)
+        } else {
+            AppSettingsData.DEFAULT_BACKEND_URL
+        }
 
         AppSettingsData(
             floatingBubbleEnabled = prefs[KEY_FLOATING_BUBBLE_ENABLED] ?: false,
@@ -83,7 +86,7 @@ class AppSettings(context: Context) {
                 AppSettingsData.MIN_CHANGE_THRESHOLD_PCT,
                 AppSettingsData.MAX_CHANGE_THRESHOLD_PCT
             ),
-            backendBaseUrl = sanitizedUrl
+            backendBaseUrl = resolvedUrl
         )
     }
 
@@ -135,7 +138,8 @@ class AppSettings(context: Context) {
 
     suspend fun setBackendBaseUrl(url: String) {
         val normalized = normalizeHttpsUrl(url)
-        dataStore.edit { it[KEY_BACKEND_URL] = normalized }
+        val safe = if (isValidWorkerUrl(normalized)) normalized else AppSettingsData.DEFAULT_BACKEND_URL
+        dataStore.edit { it[KEY_BACKEND_URL] = safe }
     }
 
     suspend fun appendAnalysisHistory(result: AnalysisResult, maxItems: Int = 25) {
@@ -165,7 +169,7 @@ class AppSettings(context: Context) {
 
         fun normalizeHttpsUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')
-            if (trimmed.isBlank()) return ""
+            if (trimmed.isBlank()) return AppSettingsData.DEFAULT_BACKEND_URL
             return if (trimmed.startsWith("https://")) {
                 trimmed
             } else if (trimmed.startsWith("http://")) {
@@ -182,8 +186,10 @@ class AppSettings(context: Context) {
             val parsed = runCatching { URI(normalized) }.getOrNull() ?: return false
             val host = parsed.host?.lowercase()?.trim() ?: return false
             if (host.isBlank() || !host.contains('.')) return false
+            if (host == "localhost" || host == "127.0.0.1" || host.endsWith(".local")) return false
             if (host == "example.invalid" || host.endsWith(".invalid")) return false
             if (host.contains("your-subdomain")) return false
+            if (host.startsWith("ultra-ai-trader-worker.")) return false
             return true
         }
     }

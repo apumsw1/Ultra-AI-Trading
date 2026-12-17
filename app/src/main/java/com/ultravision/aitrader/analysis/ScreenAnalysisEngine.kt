@@ -4,6 +4,7 @@ import com.ultravision.aitrader.capture.CloudAiStatus
 import com.ultravision.aitrader.models.AnalysisRequestPayload
 import com.ultravision.aitrader.models.AnalysisResult
 import com.ultravision.aitrader.models.ChartDetectionResult
+import com.ultravision.aitrader.network.AnalysisValidationException
 import com.ultravision.aitrader.network.QuotaExhaustedException
 import com.ultravision.aitrader.settings.AppSettingsData
 import kotlinx.coroutines.CancellationException
@@ -41,6 +42,11 @@ sealed interface AnalysisCycleOutcome {
         val usageSummary: String = ""
     ) : AnalysisCycleOutcome
 
+    data class ValidationRejected(
+        val message: String,
+        val usageSummary: String = ""
+    ) : AnalysisCycleOutcome
+
     data class QuotaExhausted(
         val message: String,
         val usageSummary: String = ""
@@ -68,14 +74,6 @@ class ScreenAnalysisEngine(
     private val activeRequestJob = AtomicReference<Job?>(null)
     private var lastAnalyzedDetection: ChartDetectionResult? = null
 
-    /**
-     * Executes a single hybrid local + cloud analysis cycle:
-     * 1. Captures cropped chart frame locally every 5s (independent of cloud cooldown).
-     * 2. Detects black/protected screens locally without spending cloud calls.
-     * 3. Evaluates perceptual dHash, right-edge candle activity, and price-axis movement locally.
-     * 4. Calls Cloud AI only on meaningful change / candle / price move / periodic interval / manual trigger,
-     *    subject to cooldown (default 30s), daily budget, and error backoff.
-     */
     suspend fun runCycle(forceManual: Boolean = false): AnalysisCycleOutcome {
         if (forceManual) {
             activeRequestJob.getAndSet(null)?.cancel()
@@ -160,8 +158,8 @@ class ScreenAnalysisEngine(
                 }
 
                 if (frame.jpegBytes.size > maxUploadBytes) {
-                    return@coroutineScope AnalysisCycleOutcome.Failed(
-                        errorMessage = "Compressed chart frame (${frame.jpegBytes.size / 1024}KB) exceeds upload limit.",
+                    return@coroutineScope AnalysisCycleOutcome.ValidationRejected(
+                        message = "Compressed chart frame (${frame.jpegBytes.size / 1024}KB) exceeds upload limit.",
                         usageSummary = budgetTracker.getUsageSummaryText()
                     )
                 }
@@ -193,20 +191,33 @@ class ScreenAnalysisEngine(
                         )
                     },
                     onFailure = { err ->
-                        if (err is QuotaExhaustedException) {
-                            budgetTracker.recordQuotaExhausted()
-                            AnalysisCycleOutcome.QuotaExhausted(
-                                message = err.message ?: "Daily free Workers AI budget exhausted (resets 00:00 UTC).",
-                                usageSummary = budgetTracker.getUsageSummaryText()
-                            )
-                        } else {
-                            budgetTracker.recordTransientOrNetworkFailure(config.cloudCooldownSeconds)
-                            val retryEligible = nowMillis() + config.cloudCooldownSeconds * 1000L
-                            AnalysisCycleOutcome.Failed(
-                                errorMessage = err.message ?: "Cloud AI request failed",
-                                nextEligibleEpochMs = retryEligible,
-                                usageSummary = budgetTracker.getUsageSummaryText()
-                            )
+                        when (err) {
+                            is QuotaExhaustedException -> {
+                                budgetTracker.recordQuotaExhausted()
+                                AnalysisCycleOutcome.QuotaExhausted(
+                                    message = err.message ?: "Daily free Workers AI budget exhausted (resets 00:00 UTC).",
+                                    usageSummary = budgetTracker.getUsageSummaryText()
+                                )
+                            }
+
+                            is AnalysisValidationException -> {
+                                // HTTP 400 validation from /api/analyze proves Cloud AI is online;
+                                // do NOT trigger offline backoff or mark Cloud AI offline.
+                                AnalysisCycleOutcome.ValidationRejected(
+                                    message = err.message ?: "Chart frame rejected by validation.",
+                                    usageSummary = budgetTracker.getUsageSummaryText()
+                                )
+                            }
+
+                            else -> {
+                                budgetTracker.recordTransientOrNetworkFailure(config.cloudCooldownSeconds)
+                                val retryEligible = nowMillis() + config.cloudCooldownSeconds * 1000L
+                                AnalysisCycleOutcome.Failed(
+                                    errorMessage = err.message ?: "Cloud AI request failed",
+                                    nextEligibleEpochMs = retryEligible,
+                                    usageSummary = budgetTracker.getUsageSummaryText()
+                                )
+                            }
                         }
                     }
                 )

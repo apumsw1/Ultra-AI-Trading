@@ -192,7 +192,7 @@ fun SettingsScreen(
                 value = urlInput,
                 onValueChange = { urlInput = it },
                 label = { Text("Deployed Worker HTTPS URL") },
-                placeholder = { Text("https://ultra-ai-trader-worker.<subdomain>.workers.dev") },
+                placeholder = { Text(AppSettingsData.DEFAULT_BACKEND_URL) },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()

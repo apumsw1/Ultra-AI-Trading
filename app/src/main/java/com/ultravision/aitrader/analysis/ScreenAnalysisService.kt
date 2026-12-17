@@ -146,6 +146,8 @@ class ScreenAnalysisService : Service() {
                     val settings = appSettings.getCurrentSettings()
                     cachedSettings = settings
                     CaptureSessionState.setActive(settings.analysisIntervalSeconds)
+                    val health = repository.testConnection(settings.backendBaseUrl)
+                    CaptureSessionState.onHealthCheckResult(health)
                     startScheduler(settings.analysisIntervalSeconds)
                 }
             }
@@ -207,6 +209,13 @@ class ScreenAnalysisService : Service() {
                             reason = outcome.reason,
                             cloudStatus = outcome.cloudStatus,
                             nextEligibleEpochMs = outcome.nextEligibleEpochMs,
+                            usageSummary = outcome.usageSummary
+                        )
+                    }
+
+                    is AnalysisCycleOutcome.ValidationRejected -> {
+                        CaptureSessionState.onValidationWarning(
+                            message = outcome.message,
                             usageSummary = outcome.usageSummary
                         )
                     }
